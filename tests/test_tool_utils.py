@@ -699,7 +699,7 @@ class TestAddComment:
     def test_add_comment_success(
         self, mock_execute_jira_command: MagicMock
     ) -> None:
-        """Test adding comment successfully."""
+        """Test adding plain-text comment successfully via jira-cli."""
         mock_execute_jira_command.return_value = CommandResult(
             stdout="",
             stderr="",
@@ -711,9 +711,16 @@ class TestAddComment:
         assert result.success is True
         assert result.ticket_key == "TEST-123"
 
-        # Verify stdin_input was passed.
-        call_kwargs = mock_execute_jira_command.call_args[1]
-        assert call_kwargs["stdin_input"] == "This is a comment"
+        # Plain comments use positional body (no stdin).
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == [
+            "issue",
+            "comment",
+            "add",
+            "TEST-123",
+            "This is a comment",
+            "--no-input",
+        ]
 
     def test_add_comment_failure(
         self, mock_execute_jira_command: MagicMock
@@ -729,6 +736,22 @@ class TestAddComment:
             add_comment("TEST-123", "Comment")
 
         assert "Failed to add comment" in str(exc_info.value)
+
+    def test_add_comment_html_uses_rest(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """HTML comments should bypass jira-cli ToJiraMD via REST."""
+        from unittest.mock import patch
+
+        html = '<p dir="ltr"><b>Styled</b> comment</p>'
+        with patch(
+            "src.tools.tool_utils._add_comment_via_rest"
+        ) as mock_rest:
+            result = add_comment("TEST-123", html)
+
+        assert result.success is True
+        mock_rest.assert_called_once_with("TEST-123", html)
+        mock_execute_jira_command.assert_not_called()
 
 
 class TestAssignToMe:
@@ -1204,7 +1227,8 @@ class TestEditTicket:
 
         call_args = mock_execute_jira_command.call_args[0][0]
         assert "--label" in call_args
-        assert "+new-label" in call_args
+        assert "new-label" in call_args
+        assert "+new-label" not in call_args
 
     def test_edit_ticket_remove_labels(
         self, mock_execute_jira_command: MagicMock

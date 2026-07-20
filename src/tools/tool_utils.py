@@ -5,7 +5,12 @@ All tool implementations for interacting with Jira via jira-cli.
 
 import json
 import logging
+import os
+import re
+from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from src.models.jira_actions import (
     AddCommentResult,
@@ -29,6 +34,100 @@ from src.models.jira_tickets import (
 from src.tools.jira_executor import CommandResult, execute_jira_command
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+_HTML_COMMENT_RE = re.compile(
+    r"<\s*(p|div|table|ul|ol|h[1-6]|br|span|b|strong|em|code)\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_html(text: str) -> bool:
+    """Return True if text appears to be HTML (e.g. LTR-styled Jira bodies)."""
+    return bool(_HTML_COMMENT_RE.search(text or ""))
+
+
+def _resolve_jira_server() -> str | None:
+    """Resolve Jira base URL from env or jira-cli config.yml."""
+    for key in ("JIRA_SERVER", "JIRA_URL", "JIRA_HOST"):
+        value = os.getenv(key)
+        if value:
+            return value.rstrip("/")
+
+    config_candidates = [
+        Path(os.getenv("JIRA_CONFIG_FILE", "")),
+        Path.home() / "snap/jira-cli/current/.config/.jira/.config.yml",
+        Path.home() / ".config/.jira/.config.yml",
+    ]
+    for path in config_candidates:
+        if not path or not path.is_file():
+            continue
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.strip().startswith("server:"):
+                    return line.split(":", 1)[1].strip().strip("'\"").rstrip("/")
+        except OSError:
+            continue
+    return None
+
+
+def _add_comment_via_rest(ticket_key: str, comment: str) -> None:
+    """POST a comment body as-is (preserves HTML) via Jira REST API v2.
+
+    jira-cli always runs md.ToJiraMD() on comments (pkg/jira/issue.go), which
+    strips HTML such as ``dir="ltr"``. REST bypasses that conversion.
+    """
+    token = os.getenv("JIRA_API_TOKEN")
+    if not token:
+        raise ValueError("JIRA_API_TOKEN is required for HTML comments via REST")
+
+    server = _resolve_jira_server()
+    if not server:
+        raise ValueError(
+            "Could not resolve Jira server URL for REST comment "
+            "(set JIRA_SERVER or configure jira-cli)"
+        )
+
+    auth_type = (os.getenv("JIRA_AUTH_TYPE") or "bearer").lower()
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    if auth_type == "bearer":
+        headers["Authorization"] = f"Bearer {token}"
+    else:
+        # basic: token is expected to already be usable as Bearer for PATs on
+        # many DC setups; fall back to Bearer if no email is configured.
+        email = os.getenv("JIRA_USER_EMAIL") or os.getenv("JIRA_LOGIN")
+        if email:
+            import base64
+
+            raw = f"{email}:{token}".encode()
+            headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
+        else:
+            headers["Authorization"] = f"Bearer {token}"
+
+    payload = json.dumps({"body": comment}).encode("utf-8")
+    request = Request(
+        f"{server}/rest/api/2/issue/{ticket_key}/comment",
+        data=payload,
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            if response.status not in (200, 201):
+                raise ValueError(
+                    f"REST comment failed for {ticket_key}: HTTP {response.status}"
+                )
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise ValueError(
+            f"REST comment failed for {ticket_key}: HTTP {exc.code}: {detail}"
+        ) from exc
+    except URLError as exc:
+        raise ValueError(
+            f"REST comment failed for {ticket_key}: {exc.reason}"
+        ) from exc
 
 
 def _build_jql_from_params(
@@ -514,8 +613,29 @@ def add_comment(ticket_key: str, comment: str) -> AddCommentResult:
     Returns:
         AddCommentResult with success status.
     """
-    args: list[str] = ["issue", "comment", "add", ticket_key, "--no-input"]
-    result: CommandResult = execute_jira_command(args, stdin_input=comment)
+    # HTML comments (LTR style used on Server/DC) must bypass jira-cli because
+    # AddIssueComment always applies md.ToJiraMD() and strips tags.
+    if _looks_like_html(comment):
+        _add_comment_via_rest(ticket_key, comment)
+        return AddCommentResult(
+            success=True,
+            ticket_key=ticket_key,
+            message=(
+                f"Successfully added HTML comment to {ticket_key} via REST "
+                "(preserved markup)"
+            ),
+        )
+
+    # Prefer positional body so stdin is not required; keep --no-input.
+    args: list[str] = [
+        "issue",
+        "comment",
+        "add",
+        ticket_key,
+        comment,
+        "--no-input",
+    ]
+    result: CommandResult = execute_jira_command(args)
 
     if result.exit_code != 0:
         raise ValueError(
@@ -800,8 +920,11 @@ def edit_ticket(
         updated_fields.append("labels")
 
     if add_labels:
+        # jira-cli --label APPENDS. There is no "+" add prefix; a leading "+"
+        # becomes part of the label name. Removal uses a leading "-".
+        # See: jira issue edit --help ("Append labels" / "--label -urgent")
         for label in add_labels:
-            args.extend(["--label", f"+{label}"])
+            args.extend(["--label", label])
         updated_fields.append("labels (added)")
 
     if remove_labels:
