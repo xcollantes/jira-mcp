@@ -17,6 +17,7 @@ from src.models.jira_actions import (
     AddToSprintResult,
     AssignToMeResult,
     CreateTicketResult,
+    DeleteTicketResult,
     EditTicketResult,
     ListSprintsResult,
     MoveTicketResult,
@@ -687,6 +688,38 @@ def assign_to_me(ticket_key: str) -> AssignToMeResult:
         ticket_key=ticket_key,
         assignee=current_user,
         message=f"Successfully assigned {ticket_key} to {current_user}",
+    )
+
+
+def delete_ticket(
+    ticket_key: str, cascade: bool = False
+) -> DeleteTicketResult:
+    """Delete a Jira ticket.
+
+    Args:
+        ticket_key: Jira ticket key (e.g., PROJ-123).
+        cascade: If True, also delete subtasks (jira-cli ``--cascade``).
+
+    Returns:
+        DeleteTicketResult with success status.
+    """
+    args: list[str] = ["issue", "delete", ticket_key]
+    if cascade:
+        args.append("--cascade")
+
+    result: CommandResult = execute_jira_command(args)
+
+    if result.exit_code != 0:
+        raise ValueError(
+            f"Failed to delete ticket {ticket_key}: {result.stderr}"
+        )
+
+    cascade_note = " (including subtasks)" if cascade else ""
+    return DeleteTicketResult(
+        success=True,
+        ticket_key=ticket_key,
+        cascade=cascade,
+        message=f"Successfully deleted {ticket_key}{cascade_note}",
     )
 
 

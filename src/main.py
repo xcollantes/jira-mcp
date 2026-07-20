@@ -20,6 +20,7 @@ from src.tools.tool_utils import (
     add_to_sprint,
     assign_to_me,
     create_ticket,
+    delete_ticket,
     edit_ticket,
     get_ticket,
     list_sprints,
@@ -270,6 +271,28 @@ def assign_to_me_tool(
     except Exception as e:
         logger.error("Error assigning ticket %s: %s", ticket_key, e)
         return f"Error assigning ticket {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="delete_ticket",
+    title="Delete a Jira ticket.",
+    description="Permanently delete a Jira ticket. Optionally cascade-delete subtasks. This cannot be undone.",
+)
+def delete_ticket_tool(
+    ticket_key: Annotated[str, "Jira ticket key (e.g., PROJ-123)."],
+    cascade: Annotated[
+        bool,
+        "If true, also delete subtasks (jira-cli --cascade). Default false.",
+    ] = False,
+) -> str:
+    """Delete a Jira ticket."""
+    try:
+        result = delete_ticket(ticket_key, cascade=cascade)
+        return result.message
+
+    except Exception as e:
+        logger.error("Error deleting ticket %s: %s", ticket_key, e)
+        return f"Error deleting ticket {ticket_key}: {e}"
 
 
 @mcp.tool(

@@ -13,6 +13,7 @@ with patch.dict(
         add_comment_tool,
         assign_to_me_tool,
         create_ticket_tool,
+        delete_ticket_tool,
         get_ticket_tool,
         list_tickets_tool,
         move_ticket_tool,
@@ -360,6 +361,57 @@ class TestAssignToMeTool:
         result = assign_to_me_tool("TEST-123")
 
         assert "Error assigning ticket" in result
+
+
+class TestDeleteTicketTool:
+    """Tests for delete_ticket_tool function."""
+
+    @patch("src.main.delete_ticket")
+    def test_delete_ticket_success(
+        self, mock_delete_ticket: MagicMock
+    ) -> None:
+        """Test delete_ticket_tool success."""
+        from src.models.jira_actions import DeleteTicketResult
+
+        mock_delete_ticket.return_value = DeleteTicketResult(
+            success=True,
+            ticket_key="TEST-123",
+            message="Successfully deleted TEST-123",
+            cascade=False,
+        )
+
+        result = delete_ticket_tool("TEST-123")
+
+        assert "Successfully deleted" in result
+        mock_delete_ticket.assert_called_once_with("TEST-123", cascade=False)
+
+    @patch("src.main.delete_ticket")
+    def test_delete_ticket_cascade(
+        self, mock_delete_ticket: MagicMock
+    ) -> None:
+        """Test delete_ticket_tool with cascade."""
+        from src.models.jira_actions import DeleteTicketResult
+
+        mock_delete_ticket.return_value = DeleteTicketResult(
+            success=True,
+            ticket_key="TEST-123",
+            message="Successfully deleted TEST-123 (including subtasks)",
+            cascade=True,
+        )
+
+        result = delete_ticket_tool("TEST-123", cascade=True)
+
+        assert "Successfully deleted" in result
+        mock_delete_ticket.assert_called_once_with("TEST-123", cascade=True)
+
+    @patch("src.main.delete_ticket")
+    def test_delete_ticket_error(self, mock_delete_ticket: MagicMock) -> None:
+        """Test delete_ticket_tool with error."""
+        mock_delete_ticket.side_effect = ValueError("Permission denied")
+
+        result = delete_ticket_tool("TEST-123")
+
+        assert "Error deleting ticket" in result
 
 
 class TestOpenTicketInBrowserTool:

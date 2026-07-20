@@ -14,6 +14,7 @@ from src.tools.tool_utils import (
     add_to_sprint,
     assign_to_me,
     create_ticket,
+    delete_ticket,
     edit_ticket,
     get_ticket,
     list_sprints,
@@ -803,6 +804,61 @@ class TestAssignToMe:
             assign_to_me("TEST-123")
 
         assert "Unable to determine current user" in str(exc_info.value)
+
+
+class TestDeleteTicket:
+    """Tests for delete_ticket function."""
+
+    def test_delete_ticket_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Test deleting a ticket successfully."""
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="",
+            stderr="",
+            exit_code=0,
+        )
+
+        result = delete_ticket("TEST-123")
+
+        assert result.success is True
+        assert result.ticket_key == "TEST-123"
+        assert result.cascade is False
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == ["issue", "delete", "TEST-123"]
+
+    def test_delete_ticket_cascade(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Test deleting a ticket with cascade."""
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="",
+            stderr="",
+            exit_code=0,
+        )
+
+        result = delete_ticket("TEST-123", cascade=True)
+
+        assert result.success is True
+        assert result.cascade is True
+        assert "subtasks" in result.message
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == ["issue", "delete", "TEST-123", "--cascade"]
+
+    def test_delete_ticket_failure(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Test delete failure raises ValueError."""
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="",
+            stderr="Permission denied",
+            exit_code=1,
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            delete_ticket("TEST-123")
+
+        assert "Failed to delete ticket" in str(exc_info.value)
 
 
 class TestOpenTicketInBrowser:
