@@ -5,18 +5,30 @@ All tool implementations for interacting with Jira via jira-cli.
 
 import json
 import logging
+import os
+import re
+from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from src.models.jira_actions import (
     AddCommentResult,
+    AddToEpicResult,
     AddToSprintResult,
     AssignToMeResult,
     CreateTicketResult,
+    DeleteTicketResult,
     EditTicketResult,
+    HealthCheckResult,
+    LinkIssuesResult,
     ListSprintsResult,
+    ListTransitionsResult,
     MoveTicketResult,
+    RemoveFromEpicResult,
     RemoveFromSprintResult,
     Sprint,
+    TransitionInfo,
     UpdateDescriptionResult,
 )
 from src.models.jira_tickets import (
@@ -29,6 +41,124 @@ from src.models.jira_tickets import (
 from src.tools.jira_executor import CommandResult, execute_jira_command
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+_HTML_COMMENT_RE = re.compile(
+    r"<\s*(p|div|table|ul|ol|h[1-6]|br|span|b|strong|em|code)\b",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_html(text: str) -> bool:
+    """Return True if text appears to be HTML (e.g. LTR-styled Jira bodies)."""
+    return bool(_HTML_COMMENT_RE.search(text or ""))
+
+
+def _resolve_jira_server() -> str | None:
+    """Resolve Jira base URL from env or jira-cli config.yml."""
+    for key in ("JIRA_SERVER", "JIRA_URL", "JIRA_HOST"):
+        value = os.getenv(key)
+        if value:
+            return value.rstrip("/")
+
+    config_candidates = [
+        Path(os.getenv("JIRA_CONFIG_FILE", "")),
+        Path.home() / "snap/jira-cli/current/.config/.jira/.config.yml",
+        Path.home() / ".config/.jira/.config.yml",
+    ]
+    for path in config_candidates:
+        if not path or not path.is_file():
+            continue
+        try:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if line.strip().startswith("server:"):
+                    return line.split(":", 1)[1].strip().strip("'\"").rstrip("/")
+        except OSError:
+            continue
+    return None
+
+
+def _jira_auth_headers() -> dict[str, str]:
+    """Build Authorization headers for Jira REST from env."""
+    token = os.getenv("JIRA_API_TOKEN")
+    if not token:
+        raise ValueError("JIRA_API_TOKEN is required for Jira REST calls")
+
+    auth_type = (os.getenv("JIRA_AUTH_TYPE") or "bearer").lower()
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+    }
+    if auth_type == "bearer":
+        headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    email = os.getenv("JIRA_USER_EMAIL") or os.getenv("JIRA_LOGIN")
+    if email:
+        import base64
+
+        raw = f"{email}:{token}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
+    else:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _jira_rest_json(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+) -> Any:
+    """Call Jira REST API v2 and return parsed JSON (or None for empty body)."""
+    server = _resolve_jira_server()
+    if not server:
+        raise ValueError(
+            "Could not resolve Jira server URL "
+            "(set JIRA_SERVER or configure jira-cli)"
+        )
+
+    headers = _jira_auth_headers()
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
+    request = Request(
+        f"{server}{path}",
+        data=body,
+        headers=headers,
+        method=method,
+    )
+    try:
+        with urlopen(request, timeout=30) as response:
+            raw = response.read()
+            if not raw:
+                return None
+            return json.loads(raw.decode("utf-8"))
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise ValueError(
+            f"Jira REST {method} {path} failed: HTTP {exc.code}: {detail}"
+        ) from exc
+    except URLError as exc:
+        raise ValueError(f"Jira REST {method} {path} failed: {exc.reason}") from exc
+
+
+def _add_comment_via_rest(ticket_key: str, comment: str) -> None:
+    """POST a comment body as-is (preserves HTML) via Jira REST API v2.
+
+    jira-cli always runs md.ToJiraMD() on comments (pkg/jira/issue.go), which
+    strips HTML such as ``dir="ltr"``. REST bypasses that conversion.
+    """
+    _jira_rest_json(
+        "POST",
+        f"/rest/api/2/issue/{ticket_key}/comment",
+        {"body": comment},
+    )
+
+
+def _update_description_via_rest(ticket_key: str, description: str) -> None:
+    """PUT issue description as-is (preserves HTML) via Jira REST API v2."""
+    _jira_rest_json(
+        "PUT",
+        f"/rest/api/2/issue/{ticket_key}",
+        {"fields": {"description": description}},
+    )
 
 
 def _build_jql_from_params(
@@ -308,11 +438,15 @@ def get_ticket(ticket_key: str, comments: int = 5) -> JiraTicketDetail:
 
     fields: dict[str, Any] = raw_data.get("fields", {})
 
-    # Extract description text from ADF format.
+    # Extract description: Cloud ADF (dict) or Server/DC HTML/wiki (str).
     description_text: str = ""
     description = fields.get("description")
     if description and isinstance(description, dict):
         description_text = _convert_adf_to_text(description)
+    elif isinstance(description, str):
+        description_text = description
+    elif description is not None:
+        description_text = str(description)
 
     # Extract comments.
     comment_data = fields.get("comment", {}).get("comments", [])
@@ -365,6 +499,7 @@ def create_ticket(
     assignee: str | None = None,
     labels: list[str] | None = None,
     components: list[str] | None = None,
+    epic: str | None = None,
 ) -> CreateTicketResult:
     """Create a new Jira ticket.
 
@@ -372,11 +507,14 @@ def create_ticket(
         project: Jira project key (e.g., PROJ).
         issue_type: Issue type (e.g., Bug, Story, Task).
         summary: Issue summary/title.
-        description: Issue description (markdown supported).
+        description: Issue description (markdown or HTML). HTML bodies are
+            written via REST after create so Server/DC LTR markup is preserved.
         priority: Priority level (e.g., High, Medium, Low).
         assignee: Assignee username or email.
         labels: List of labels to add.
         components: List of components to add.
+        epic: Epic key to attach on create (jira-cli ``--parent`` / ``-P``).
+            Prefer this over ``edit_ticket(parent=…)`` for classic Epic Link.
 
     Returns:
         CreateTicketResult with success status and ticket info.
@@ -408,9 +546,15 @@ def create_ticket(
         for component in components:
             args.extend(["--component", component])
 
-    # If description is provided, use stdin with template flag.
+    if epic:
+        # jira-cli -P attaches the new issue to an epic on classic Server/DC.
+        args.extend(["--parent", epic])
+
+    # HTML descriptions: create without body, then PUT via REST (avoids
+    # markdown conversion and empty Server/DC descriptions).
+    html_description = bool(description and _looks_like_html(description))
     stdin_input: str | None = None
-    if description:
+    if description and not html_description:
         args.extend(["--template", "-"])
         stdin_input = description
 
@@ -428,6 +572,9 @@ def create_ticket(
         output: dict[str, Any] = json.loads(result.stdout)
         ticket_key = output.get("key", "")
         ticket_url = output.get("self", "")
+
+        if html_description and ticket_key and description:
+            _update_description_via_rest(ticket_key, description)
 
         return CreateTicketResult(
             success=True,
@@ -514,8 +661,29 @@ def add_comment(ticket_key: str, comment: str) -> AddCommentResult:
     Returns:
         AddCommentResult with success status.
     """
-    args: list[str] = ["issue", "comment", "add", ticket_key, "--no-input"]
-    result: CommandResult = execute_jira_command(args, stdin_input=comment)
+    # HTML comments (LTR style used on Server/DC) must bypass jira-cli because
+    # AddIssueComment always applies md.ToJiraMD() and strips tags.
+    if _looks_like_html(comment):
+        _add_comment_via_rest(ticket_key, comment)
+        return AddCommentResult(
+            success=True,
+            ticket_key=ticket_key,
+            message=(
+                f"Successfully added HTML comment to {ticket_key} via REST "
+                "(preserved markup)"
+            ),
+        )
+
+    # Prefer positional body so stdin is not required; keep --no-input.
+    args: list[str] = [
+        "issue",
+        "comment",
+        "add",
+        ticket_key,
+        comment,
+        "--no-input",
+    ]
+    result: CommandResult = execute_jira_command(args)
 
     if result.exit_code != 0:
         raise ValueError(
@@ -570,6 +738,99 @@ def assign_to_me(ticket_key: str) -> AssignToMeResult:
     )
 
 
+def delete_ticket(
+    ticket_key: str, cascade: bool = False
+) -> DeleteTicketResult:
+    """Delete a Jira ticket.
+
+    Args:
+        ticket_key: Jira ticket key (e.g., PROJ-123).
+        cascade: If True, also delete subtasks (jira-cli ``--cascade``).
+
+    Returns:
+        DeleteTicketResult with success status.
+    """
+    args: list[str] = ["issue", "delete", ticket_key]
+    if cascade:
+        args.append("--cascade")
+
+    result: CommandResult = execute_jira_command(args)
+
+    if result.exit_code != 0:
+        raise ValueError(
+            f"Failed to delete ticket {ticket_key}: {result.stderr}"
+        )
+
+    cascade_note = " (including subtasks)" if cascade else ""
+    return DeleteTicketResult(
+        success=True,
+        ticket_key=ticket_key,
+        cascade=cascade,
+        message=f"Successfully deleted {ticket_key}{cascade_note}",
+    )
+
+
+def add_to_epic(epic_key: str, issue_keys: list[str]) -> AddToEpicResult:
+    """Add one or more issues to an epic (classic Epic Link).
+
+    On Jira Server/DC, Epic Link is not the issue ``parent`` field. Use this
+    (or ``create_ticket(..., epic=…)``) instead of ``edit_ticket(parent=…)``.
+
+    Args:
+        epic_key: Epic issue key (e.g., NAB-53).
+        issue_keys: Issue keys to assign to the epic (max 50).
+
+    Returns:
+        AddToEpicResult with success status.
+    """
+    if not issue_keys:
+        raise ValueError("issue_keys must not be empty")
+
+    args: list[str] = ["epic", "add", epic_key, *issue_keys]
+    result: CommandResult = execute_jira_command(args)
+
+    if result.exit_code != 0:
+        raise ValueError(
+            f"Failed to add issues to epic {epic_key}: {result.stderr}"
+        )
+
+    joined = ", ".join(issue_keys)
+    return AddToEpicResult(
+        success=True,
+        epic_key=epic_key,
+        issue_keys=issue_keys,
+        message=f"Successfully added {joined} to epic {epic_key}",
+    )
+
+
+def remove_from_epic(issue_keys: list[str]) -> RemoveFromEpicResult:
+    """Remove/unassign epic from one or more issues.
+
+    Args:
+        issue_keys: Issue keys to clear epic from (max 50).
+
+    Returns:
+        RemoveFromEpicResult with success status.
+    """
+    if not issue_keys:
+        raise ValueError("issue_keys must not be empty")
+
+    args: list[str] = ["epic", "remove", *issue_keys]
+    result: CommandResult = execute_jira_command(args)
+
+    if result.exit_code != 0:
+        raise ValueError(
+            f"Failed to remove epic from issues: {result.stderr}"
+        )
+
+    joined = ", ".join(issue_keys)
+    return RemoveFromEpicResult(
+        success=True,
+        issue_keys=issue_keys,
+        message=f"Successfully removed epic from {joined}",
+    )
+
+
 def open_ticket_in_browser(ticket_key: str) -> str:
     """Open a Jira ticket in the default web browser.
 
@@ -596,11 +857,23 @@ def update_ticket_description(
 
     Args:
         ticket_key: Jira ticket key (e.g., PROJ-123).
-        description: New description content for the ticket.
+        description: New description content for the ticket. HTML bodies use
+            REST so Server/DC LTR markup is preserved reliably.
 
     Returns:
         UpdateDescriptionResult with success status.
     """
+    if _looks_like_html(description):
+        _update_description_via_rest(ticket_key, description)
+        return UpdateDescriptionResult(
+            success=True,
+            ticket_key=ticket_key,
+            message=(
+                f"Successfully updated HTML description for {ticket_key} "
+                "via REST"
+            ),
+        )
+
     args: list[str] = ["issue", "edit", ticket_key, "--no-input"]
     result: CommandResult = execute_jira_command(args, stdin_input=description)
 
@@ -800,8 +1073,11 @@ def edit_ticket(
         updated_fields.append("labels")
 
     if add_labels:
+        # jira-cli --label APPENDS. There is no "+" add prefix; a leading "+"
+        # becomes part of the label name. Removal uses a leading "-".
+        # See: jira issue edit --help ("Append labels" / "--label -urgent")
         for label in add_labels:
-            args.extend(["--label", f"+{label}"])
+            args.extend(["--label", label])
         updated_fields.append("labels (added)")
 
     if remove_labels:
