@@ -15,6 +15,7 @@ from src.tools.tool_utils import (
     add_to_sprint,
     assign_to_me,
     create_ticket,
+    create_tickets,
     add_to_epic,
     delete_ticket,
     remove_from_epic,
@@ -783,6 +784,125 @@ class TestCreateTicket:
 
         assert result.success is False
         assert "Project not found" in result.error
+
+
+class TestCreateTickets:
+    """Tests for create_tickets batch helper."""
+
+    def test_create_tickets_batch_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.side_effect = [
+            CommandResult(
+                stdout='{"key": "NAB-100", "self": "https://j/100"}',
+                stderr="",
+                exit_code=0,
+            ),
+            CommandResult(
+                stdout='{"key": "NAB-101", "self": "https://j/101"}',
+                stderr="",
+                exit_code=0,
+            ),
+        ]
+        result = create_tickets(
+            project="NAB",
+            tickets=[
+                {"issue_type": "Story", "summary": "S1"},
+                {"issue_type": "Task", "summary": "T1"},
+            ],
+            epic="NAB-53",
+            priority="High",
+            labels=["udi"],
+        )
+        assert result.success is True
+        assert result.created_keys == ["NAB-100", "NAB-101"]
+        assert result.failed_count == 0
+        assert mock_execute_jira_command.call_count == 2
+        first_args = mock_execute_jira_command.call_args_list[0][0][0]
+        assert "--parent" in first_args
+        assert "NAB-53" in first_args
+        assert "--priority" in first_args
+        assert "High" in first_args
+
+    def test_create_tickets_partial_failure(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.side_effect = [
+            CommandResult(
+                stdout='{"key": "NAB-100", "self": "https://j/100"}',
+                stderr="",
+                exit_code=0,
+            ),
+            CommandResult(
+                stdout="",
+                stderr="boom",
+                exit_code=1,
+            ),
+        ]
+        result = create_tickets(
+            project="NAB",
+            tickets=[
+                {"issue_type": "Story", "summary": "S1"},
+                {"issue_type": "Task", "summary": "T1"},
+            ],
+        )
+        assert result.success is False
+        assert result.created_keys == ["NAB-100"]
+        assert result.failed_count == 1
+
+    def test_create_tickets_stop_on_error(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="",
+            stderr="fail",
+            exit_code=1,
+        )
+        result = create_tickets(
+            project="NAB",
+            tickets=[
+                {"issue_type": "Story", "summary": "S1"},
+                {"issue_type": "Task", "summary": "T1"},
+            ],
+            stop_on_error=True,
+        )
+        assert result.success is False
+        assert len(result.results) == 1
+        assert mock_execute_jira_command.call_count == 1
+
+    def test_create_tickets_per_item_epic_override(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout='{"key": "NAB-1", "self": "https://j/1"}',
+            stderr="",
+            exit_code=0,
+        )
+        create_tickets(
+            project="NAB",
+            tickets=[
+                {
+                    "issue_type": "Task",
+                    "summary": "T1",
+                    "epic": "NAB-99",
+                }
+            ],
+            epic="NAB-53",
+        )
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert "NAB-99" in call_args
+        assert "NAB-53" not in call_args
+
+    def test_create_tickets_empty_raises(self) -> None:
+        with pytest.raises(ValueError, match="non-empty"):
+            create_tickets(project="NAB", tickets=[])
+
+    def test_create_tickets_too_many_raises(self) -> None:
+        tickets = [
+            {"issue_type": "Task", "summary": f"T{i}"} for i in range(51)
+        ]
+        with pytest.raises(ValueError, match="At most 50"):
+            create_tickets(project="NAB", tickets=tickets)
 
 
 class TestMoveTicket:

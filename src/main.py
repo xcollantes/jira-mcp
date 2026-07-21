@@ -21,6 +21,7 @@ from src.tools.tool_utils import (
     add_to_sprint,
     assign_to_me,
     create_ticket,
+    create_tickets,
     delete_ticket,
     edit_ticket,
     get_ticket,
@@ -223,6 +224,65 @@ def create_ticket_tool(
     except Exception as e:
         logger.error("Error creating ticket: %s", e)
         return f"Error creating ticket: {e}"
+
+
+@mcp.tool(
+    name="create_tickets",
+    title="Create multiple Jira tickets in one call.",
+    description=(
+        "Batch-create tickets (max 50). Each item needs issue_type and summary; "
+        "optional description, priority, assignee, labels, components, epic. "
+        "Shared epic/priority/labels apply when an item omits them. Replaces "
+        "many create_ticket round-trips (e.g. epic children)."
+    ),
+)
+def create_tickets_tool(
+    project: Annotated[str, "Jira project key (e.g., PROJ)."],
+    tickets: Annotated[
+        list[dict],
+        (
+            "List of ticket objects. Required keys: issue_type, summary. "
+            "Optional: description, priority, assignee, labels, components, epic."
+        ),
+    ],
+    epic: Annotated[
+        str | None,
+        "Default epic key for all tickets missing their own epic (e.g., NAB-53).",
+    ] = None,
+    priority: Annotated[
+        str | None,
+        "Default priority when a ticket omits priority.",
+    ] = None,
+    labels: Annotated[
+        list[str] | None,
+        "Default labels when a ticket omits labels.",
+    ] = None,
+    stop_on_error: Annotated[
+        bool,
+        "If true, stop after the first failure (default false; continue and report).",
+    ] = False,
+) -> str:
+    """Create multiple Jira tickets."""
+    try:
+        result = create_tickets(
+            project=project,
+            tickets=tickets,
+            epic=epic,
+            priority=priority,
+            labels=labels,
+            stop_on_error=stop_on_error,
+        )
+        lines = [result.message]
+        for i, item in enumerate(result.results):
+            if item.success:
+                lines.append(f"  [{i}] OK {item.ticket_key}")
+            else:
+                lines.append(f"  [{i}] FAIL {item.error}")
+        return "\n".join(lines)
+
+    except Exception as e:
+        logger.error("Error creating tickets: %s", e)
+        return f"Error creating tickets: {e}"
 
 
 @mcp.tool(
