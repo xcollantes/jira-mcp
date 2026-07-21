@@ -518,6 +518,36 @@ class TestGetTicket:
         assert ticket.assignee == "John Doe"
         assert len(ticket.comments) == 1
 
+    def test_get_ticket_html_description_string(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Server/DC HTML descriptions must not be dropped."""
+        html = '<p dir="ltr">Hello <b>world</b></p>'
+        payload = {
+            "key": "TEST-123",
+            "fields": {
+                "summary": "S",
+                "status": {"name": "Open"},
+                "priority": {"name": "Medium"},
+                "issuetype": {"name": "Task"},
+                "assignee": None,
+                "reporter": {"displayName": "R"},
+                "created": "2024-01-01T00:00:00.000+0000",
+                "updated": "2024-01-01T00:00:00.000+0000",
+                "description": html,
+                "comment": {"comments": []},
+            },
+        }
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout=json.dumps(payload),
+            stderr="",
+            exit_code=0,
+        )
+
+        ticket = get_ticket("TEST-123")
+
+        assert ticket.description == html
+
     def test_get_ticket_with_comments(
         self,
         mock_execute_jira_command: MagicMock,
@@ -588,6 +618,34 @@ class TestCreateTicket:
 
         assert result.success is True
         assert result.ticket_key == "TEST-456"
+
+    def test_create_ticket_html_description_uses_rest(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """HTML descriptions are applied via REST after create."""
+        from unittest.mock import patch
+
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout='{"key": "TEST-789", "self": "https://example.com"}',
+            stderr="",
+            exit_code=0,
+        )
+        html = '<p dir="ltr">Body</p>'
+        with patch(
+            "src.tools.tool_utils._update_description_via_rest"
+        ) as mock_rest:
+            result = create_ticket(
+                project="TEST",
+                issue_type="Task",
+                summary="HTML",
+                description=html,
+            )
+
+        assert result.success is True
+        mock_rest.assert_called_once_with("TEST-789", html)
+        # Create must not pipe HTML through --template stdin.
+        call_kwargs = mock_execute_jira_command.call_args[1]
+        assert call_kwargs.get("stdin_input") is None
 
     def test_create_ticket_with_all_options(
         self, mock_execute_jira_command: MagicMock

@@ -71,22 +71,11 @@ def _resolve_jira_server() -> str | None:
     return None
 
 
-def _add_comment_via_rest(ticket_key: str, comment: str) -> None:
-    """POST a comment body as-is (preserves HTML) via Jira REST API v2.
-
-    jira-cli always runs md.ToJiraMD() on comments (pkg/jira/issue.go), which
-    strips HTML such as ``dir="ltr"``. REST bypasses that conversion.
-    """
+def _jira_auth_headers() -> dict[str, str]:
+    """Build Authorization headers for Jira REST from env."""
     token = os.getenv("JIRA_API_TOKEN")
     if not token:
-        raise ValueError("JIRA_API_TOKEN is required for HTML comments via REST")
-
-    server = _resolve_jira_server()
-    if not server:
-        raise ValueError(
-            "Could not resolve Jira server URL for REST comment "
-            "(set JIRA_SERVER or configure jira-cli)"
-        )
+        raise ValueError("JIRA_API_TOKEN is required for Jira REST calls")
 
     auth_type = (os.getenv("JIRA_AUTH_TYPE") or "bearer").lower()
     headers = {
@@ -95,40 +84,75 @@ def _add_comment_via_rest(ticket_key: str, comment: str) -> None:
     }
     if auth_type == "bearer":
         headers["Authorization"] = f"Bearer {token}"
+        return headers
+
+    email = os.getenv("JIRA_USER_EMAIL") or os.getenv("JIRA_LOGIN")
+    if email:
+        import base64
+
+        raw = f"{email}:{token}".encode()
+        headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
     else:
-        # basic: token is expected to already be usable as Bearer for PATs on
-        # many DC setups; fall back to Bearer if no email is configured.
-        email = os.getenv("JIRA_USER_EMAIL") or os.getenv("JIRA_LOGIN")
-        if email:
-            import base64
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
 
-            raw = f"{email}:{token}".encode()
-            headers["Authorization"] = "Basic " + base64.b64encode(raw).decode()
-        else:
-            headers["Authorization"] = f"Bearer {token}"
 
-    payload = json.dumps({"body": comment}).encode("utf-8")
+def _jira_rest_json(
+    method: str,
+    path: str,
+    payload: dict[str, Any] | None = None,
+) -> Any:
+    """Call Jira REST API v2 and return parsed JSON (or None for empty body)."""
+    server = _resolve_jira_server()
+    if not server:
+        raise ValueError(
+            "Could not resolve Jira server URL "
+            "(set JIRA_SERVER or configure jira-cli)"
+        )
+
+    headers = _jira_auth_headers()
+    body = None if payload is None else json.dumps(payload).encode("utf-8")
     request = Request(
-        f"{server}/rest/api/2/issue/{ticket_key}/comment",
-        data=payload,
+        f"{server}{path}",
+        data=body,
         headers=headers,
-        method="POST",
+        method=method,
     )
     try:
         with urlopen(request, timeout=30) as response:
-            if response.status not in (200, 201):
-                raise ValueError(
-                    f"REST comment failed for {ticket_key}: HTTP {response.status}"
-                )
+            raw = response.read()
+            if not raw:
+                return None
+            return json.loads(raw.decode("utf-8"))
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise ValueError(
-            f"REST comment failed for {ticket_key}: HTTP {exc.code}: {detail}"
+            f"Jira REST {method} {path} failed: HTTP {exc.code}: {detail}"
         ) from exc
     except URLError as exc:
-        raise ValueError(
-            f"REST comment failed for {ticket_key}: {exc.reason}"
-        ) from exc
+        raise ValueError(f"Jira REST {method} {path} failed: {exc.reason}") from exc
+
+
+def _add_comment_via_rest(ticket_key: str, comment: str) -> None:
+    """POST a comment body as-is (preserves HTML) via Jira REST API v2.
+
+    jira-cli always runs md.ToJiraMD() on comments (pkg/jira/issue.go), which
+    strips HTML such as ``dir="ltr"``. REST bypasses that conversion.
+    """
+    _jira_rest_json(
+        "POST",
+        f"/rest/api/2/issue/{ticket_key}/comment",
+        {"body": comment},
+    )
+
+
+def _update_description_via_rest(ticket_key: str, description: str) -> None:
+    """PUT issue description as-is (preserves HTML) via Jira REST API v2."""
+    _jira_rest_json(
+        "PUT",
+        f"/rest/api/2/issue/{ticket_key}",
+        {"fields": {"description": description}},
+    )
 
 
 def _build_jql_from_params(
@@ -408,11 +432,15 @@ def get_ticket(ticket_key: str, comments: int = 5) -> JiraTicketDetail:
 
     fields: dict[str, Any] = raw_data.get("fields", {})
 
-    # Extract description text from ADF format.
+    # Extract description: Cloud ADF (dict) or Server/DC HTML/wiki (str).
     description_text: str = ""
     description = fields.get("description")
     if description and isinstance(description, dict):
         description_text = _convert_adf_to_text(description)
+    elif isinstance(description, str):
+        description_text = description
+    elif description is not None:
+        description_text = str(description)
 
     # Extract comments.
     comment_data = fields.get("comment", {}).get("comments", [])
@@ -472,7 +500,8 @@ def create_ticket(
         project: Jira project key (e.g., PROJ).
         issue_type: Issue type (e.g., Bug, Story, Task).
         summary: Issue summary/title.
-        description: Issue description (markdown supported).
+        description: Issue description (markdown or HTML). HTML bodies are
+            written via REST after create so Server/DC LTR markup is preserved.
         priority: Priority level (e.g., High, Medium, Low).
         assignee: Assignee username or email.
         labels: List of labels to add.
@@ -508,9 +537,11 @@ def create_ticket(
         for component in components:
             args.extend(["--component", component])
 
-    # If description is provided, use stdin with template flag.
+    # HTML descriptions: create without body, then PUT via REST (avoids
+    # markdown conversion and empty Server/DC descriptions).
+    html_description = bool(description and _looks_like_html(description))
     stdin_input: str | None = None
-    if description:
+    if description and not html_description:
         args.extend(["--template", "-"])
         stdin_input = description
 
@@ -528,6 +559,9 @@ def create_ticket(
         output: dict[str, Any] = json.loads(result.stdout)
         ticket_key = output.get("key", "")
         ticket_url = output.get("self", "")
+
+        if html_description and ticket_key and description:
+            _update_description_via_rest(ticket_key, description)
 
         return CreateTicketResult(
             success=True,
@@ -749,11 +783,23 @@ def update_ticket_description(
 
     Args:
         ticket_key: Jira ticket key (e.g., PROJ-123).
-        description: New description content for the ticket.
+        description: New description content for the ticket. HTML bodies use
+            REST so Server/DC LTR markup is preserved reliably.
 
     Returns:
         UpdateDescriptionResult with success status.
     """
+    if _looks_like_html(description):
+        _update_description_via_rest(ticket_key, description)
+        return UpdateDescriptionResult(
+            success=True,
+            ticket_key=ticket_key,
+            message=(
+                f"Successfully updated HTML description for {ticket_key} "
+                "via REST"
+            ),
+        )
+
     args: list[str] = ["issue", "edit", ticket_key, "--no-input"]
     result: CommandResult = execute_jira_command(args, stdin_input=description)
 
