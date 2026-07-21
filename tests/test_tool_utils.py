@@ -19,8 +19,11 @@ from src.tools.tool_utils import (
     remove_from_epic,
     edit_ticket,
     get_ticket,
+    health_check,
+    link_issues,
     list_sprints,
     list_tickets,
+    list_transitions,
     move_ticket,
     open_ticket_in_browser,
     remove_from_sprint,
@@ -968,6 +971,129 @@ class TestAddToEpic:
         assert result.success is True
         call_args = mock_execute_jira_command.call_args[0][0]
         assert call_args == ["epic", "remove", "NAB-54"]
+
+
+class TestLinkIssues:
+    """Tests for link_issues."""
+
+    def test_link_issues_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="", stderr="", exit_code=0
+        )
+        result = link_issues("NAB-60", "NAB-54", "Relates")
+        assert result.success is True
+        assert result.link_type == "Relates"
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == [
+            "issue",
+            "link",
+            "NAB-60",
+            "NAB-54",
+            "Relates",
+        ]
+
+
+class TestListTransitions:
+    """Tests for list_transitions."""
+
+    def test_list_transitions_success(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_rest(
+            method: str, path: str, payload: dict | None = None
+        ) -> dict:
+            assert method == "GET"
+            assert path.endswith("/transitions")
+            return {
+                "transitions": [
+                    {
+                        "id": "11",
+                        "name": "Selected for Development",
+                        "to": {"name": "Selected for Development"},
+                    },
+                    {
+                        "id": "21",
+                        "name": "Done",
+                        "to": {"name": "Done"},
+                    },
+                ]
+            }
+
+        monkeypatch.setattr(
+            "src.tools.tool_utils._jira_rest_json", fake_rest
+        )
+        result = list_transitions("NAB-53")
+        assert result.ticket_key == "NAB-53"
+        assert len(result.transitions) == 2
+        assert result.transitions[0].name == "Selected for Development"
+        assert result.transitions[1].to_status == "Done"
+
+
+class TestHealthCheck:
+    """Tests for health_check."""
+
+    def test_health_check_ok(
+        self, mock_execute_jira_command: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "src.tools.jira_executor.get_jira_cli_path",
+            lambda: "/snap/bin/jira-cli",
+        )
+        monkeypatch.setattr(
+            "src.tools.tool_utils._resolve_jira_server",
+            lambda: "http://jira.example",
+        )
+
+        def fake_exec(args: list[str]) -> CommandResult:
+            if args == ["version"]:
+                return CommandResult(
+                    stdout='(Version="v1.7.0", ...)',
+                    stderr="",
+                    exit_code=0,
+                )
+            if args == ["me"]:
+                return CommandResult(
+                    stdout="alice", stderr="", exit_code=0
+                )
+            return CommandResult(stdout="", stderr="unexpected", exit_code=1)
+
+        mock_execute_jira_command.side_effect = fake_exec
+        result = health_check()
+        assert result.ok is True
+        assert result.current_user == "alice"
+        assert not any("< 1.6.0" in w for w in result.warnings)
+
+    def test_health_check_old_cli(
+        self, mock_execute_jira_command: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "src.tools.jira_executor.get_jira_cli_path",
+            lambda: "/usr/bin/jira",
+        )
+        monkeypatch.setattr(
+            "src.tools.tool_utils._resolve_jira_server",
+            lambda: "http://jira.example",
+        )
+
+        def fake_exec(args: list[str]) -> CommandResult:
+            if args == ["version"]:
+                return CommandResult(
+                    stdout='(Version="v1.5.2", ...)',
+                    stderr="",
+                    exit_code=0,
+                )
+            if args == ["me"]:
+                return CommandResult(
+                    stdout="alice", stderr="", exit_code=0
+                )
+            return CommandResult(stdout="", stderr="unexpected", exit_code=1)
+
+        mock_execute_jira_command.side_effect = fake_exec
+        result = health_check()
+        assert result.ok is False
+        assert any("< 1.6.0" in w for w in result.warnings)
 
 
 class TestOpenTicketInBrowser:

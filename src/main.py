@@ -24,8 +24,11 @@ from src.tools.tool_utils import (
     delete_ticket,
     edit_ticket,
     get_ticket,
+    health_check,
+    link_issues,
     list_sprints,
     list_tickets,
+    list_transitions,
     move_ticket,
     open_ticket_in_browser,
     remove_from_epic,
@@ -345,6 +348,89 @@ def remove_from_epic_tool(
 
 
 @mcp.tool(
+    name="link_issues",
+    title="Link two Jira issues.",
+    description="Create an issue link (e.g. Relates, Blocks, Duplicate) via jira-cli `issue link`. Use for Task↔Story relationships when board requires links.",
+)
+def link_issues_tool(
+    inward_key: Annotated[
+        str, "Source issue key (e.g., Task NAB-60)."
+    ],
+    outward_key: Annotated[
+        str, "Target issue key (e.g., Story NAB-54)."
+    ],
+    link_type: Annotated[
+        str,
+        "Link type name as configured in Jira (e.g., Relates, Blocks, Duplicate).",
+    ] = "Relates",
+) -> str:
+    """Link two issues."""
+    try:
+        result = link_issues(inward_key, outward_key, link_type)
+        return result.message
+    except Exception as e:
+        logger.error(
+            "Error linking %s -> %s (%s): %s",
+            inward_key,
+            outward_key,
+            link_type,
+            e,
+        )
+        return f"Error linking issues: {e}"
+
+
+@mcp.tool(
+    name="list_transitions",
+    title="List available workflow transitions for a ticket.",
+    description="List valid transitions (id, name, destination status) before calling move_ticket. Transition name may differ from status name.",
+)
+def list_transitions_tool(
+    ticket_key: Annotated[str, "Jira ticket key (e.g., PROJ-123)."],
+) -> str:
+    """List transitions for a ticket."""
+    try:
+        result = list_transitions(ticket_key)
+        if not result.transitions:
+            return f"No transitions available for {ticket_key}."
+        lines = [
+            f"- {t.name} (id={t.id}"
+            + (f", to={t.to_status}" if t.to_status else "")
+            + ")"
+            for t in result.transitions
+        ]
+        return f"Transitions for {ticket_key}:\n" + "\n".join(lines)
+    except Exception as e:
+        logger.error("Error listing transitions for %s: %s", ticket_key, e)
+        return f"Error listing transitions for {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="health_check",
+    title="Check jira-mcp / jira-cli health.",
+    description="Report jira-cli version/path, server URL, current user, and warn if jira-cli < 1.6.0 (required for create_ticket --raw).",
+)
+def health_check_tool() -> str:
+    """Run Jira MCP health check."""
+    try:
+        result = health_check()
+        lines = [
+            result.message,
+            f"ok: {result.ok}",
+            f"jira-cli: {result.jira_cli_version or 'unknown'}",
+            f"path: {result.jira_cli_path or 'unknown'}",
+            f"server: {result.server or 'unknown'}",
+            f"user: {result.current_user or 'unknown'}",
+        ]
+        if result.warnings:
+            lines.append("warnings:")
+            lines.extend(f"- {w}" for w in result.warnings)
+        return "\n".join(lines)
+    except Exception as e:
+        logger.error("Error running health check: %s", e)
+        return f"Error running health check: {e}"
+
+
+@mcp.tool(
     name="open_ticket_in_browser",
     title="Open a Jira ticket in the default web browser.",
     description="Open a Jira ticket in your default web browser for viewing in the Jira web interface.",
@@ -491,7 +577,8 @@ def edit_ticket_tool(
         list[str] | None, "Fix versions to set on the ticket."
     ] = None,
     parent: Annotated[
-        str | None, "Parent issue key (for subtasks/child issues)."
+        str | None,
+        "Parent issue key for subtasks only. On classic Server/DC this does NOT set Epic Link — use add_to_epic or create_ticket(epic=) instead.",
     ] = None,
     custom_fields: Annotated[
         dict[str, str] | None, "Custom fields to set (key-value pairs)."

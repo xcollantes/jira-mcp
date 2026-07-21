@@ -831,6 +831,146 @@ def remove_from_epic(issue_keys: list[str]) -> RemoveFromEpicResult:
     )
 
 
+def link_issues(
+    inward_key: str,
+    outward_key: str,
+    link_type: str,
+) -> LinkIssuesResult:
+    """Link two issues with a Jira link type.
+
+    Args:
+        inward_key: Source issue key (e.g., Task).
+        outward_key: Target issue key (e.g., Story).
+        link_type: Relationship name (e.g., Relates, Blocks, Duplicate).
+
+    Returns:
+        LinkIssuesResult with success status.
+    """
+    args: list[str] = [
+        "issue",
+        "link",
+        inward_key,
+        outward_key,
+        link_type,
+    ]
+    result: CommandResult = execute_jira_command(args)
+    if result.exit_code != 0:
+        raise ValueError(
+            f"Failed to link {inward_key} -> {outward_key} "
+            f"({link_type}): {result.stderr}"
+        )
+    return LinkIssuesResult(
+        success=True,
+        inward_key=inward_key,
+        outward_key=outward_key,
+        link_type=link_type,
+        message=(
+            f"Successfully linked {inward_key} to {outward_key} "
+            f"as '{link_type}'"
+        ),
+    )
+
+
+def list_transitions(ticket_key: str) -> ListTransitionsResult:
+    """List available workflow transitions for a ticket via REST.
+
+    Args:
+        ticket_key: Jira ticket key.
+
+    Returns:
+        ListTransitionsResult with transition id/name/to status.
+    """
+    data = _jira_rest_json(
+        "GET", f"/rest/api/2/issue/{ticket_key}/transitions"
+    )
+    transitions: list[TransitionInfo] = []
+    for item in (data or {}).get("transitions", []):
+        to_status = None
+        to_field = item.get("to") or {}
+        if isinstance(to_field, dict):
+            to_status = to_field.get("name")
+        transitions.append(
+            TransitionInfo(
+                id=str(item.get("id", "")),
+                name=str(item.get("name", "")),
+                to_status=to_status,
+            )
+        )
+    return ListTransitionsResult(
+        ticket_key=ticket_key, transitions=transitions
+    )
+
+
+def health_check() -> HealthCheckResult:
+    """Check jira-cli version, auth, and server connectivity.
+
+    Warns when jira-cli is older than v1.6.0 (required for create --raw).
+    """
+    from src.tools.jira_executor import get_jira_cli_path
+
+    warnings: list[str] = []
+    cli_path = get_jira_cli_path()
+    version_str: str | None = None
+    user: str | None = None
+    server = _resolve_jira_server()
+
+    ver_result = execute_jira_command(["version"])
+    if ver_result.exit_code == 0:
+        version_str = (ver_result.stdout or ver_result.stderr or "").strip()
+        # Example: (Version="v1.7.0+dirty", ...)
+        match = re.search(r'Version="([^"]+)"', version_str)
+        if match:
+            raw_ver = match.group(1).lstrip("v")
+            # Compare major.minor.patch prefix
+            parts = []
+            for piece in raw_ver.split("+")[0].split("."):
+                num = "".join(ch for ch in piece if ch.isdigit())
+                if num:
+                    parts.append(int(num))
+            while len(parts) < 3:
+                parts.append(0)
+            if tuple(parts[:3]) < (1, 6, 0):
+                warnings.append(
+                    f"jira-cli {raw_ver} < 1.6.0: MCP create_ticket --raw "
+                    "will fail. Upgrade to >= 1.6.0 (team: v1.7.0 candidate)."
+                )
+    else:
+        warnings.append(
+            f"Could not read jira-cli version: {ver_result.stderr}"
+        )
+
+    me_result = execute_jira_command(["me"])
+    if me_result.exit_code == 0:
+        user = me_result.stdout.strip() or None
+    else:
+        warnings.append(f"jira-cli me failed: {me_result.stderr}")
+
+    if not server:
+        warnings.append(
+            "Jira server URL not resolved; set JIRA_SERVER for HTML REST paths"
+        )
+
+    hard_fail = any(
+        "< 1.6.0" in w or "Could not read" in w or "me failed" in w
+        for w in warnings
+    )
+    ok = not hard_fail
+
+    return HealthCheckResult(
+        ok=ok,
+        jira_cli_version=version_str,
+        jira_cli_path=cli_path,
+        server=server,
+        current_user=user,
+        warnings=warnings,
+        message=(
+            "Jira MCP health OK"
+            if ok
+            else "Jira MCP health check reported problems"
+        ),
+    )
+
+
 def open_ticket_in_browser(ticket_key: str) -> str:
     """Open a Jira ticket in the default web browser.
 
