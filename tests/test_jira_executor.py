@@ -137,7 +137,9 @@ class TestExecuteJiraCommand:
 
         # Verify timeout was passed.
         call_kwargs = mock_subprocess_run.call_args[1]
-        assert call_kwargs["timeout"] == 20
+        assert call_kwargs["timeout"] == 60
+        # Avoid hanging on MCP non-TTY stdin when no body is provided.
+        assert call_kwargs["stdin"] == __import__("subprocess").DEVNULL
 
     def test_command_uses_environment(
         self, mock_subprocess_run: MagicMock
