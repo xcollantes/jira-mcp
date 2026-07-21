@@ -14,10 +14,16 @@ from src.tools.tool_utils import (
     add_to_sprint,
     assign_to_me,
     create_ticket,
+    add_to_epic,
+    delete_ticket,
+    remove_from_epic,
     edit_ticket,
     get_ticket,
+    health_check,
+    link_issues,
     list_sprints,
     list_tickets,
+    list_transitions,
     move_ticket,
     open_ticket_in_browser,
     remove_from_sprint,
@@ -517,6 +523,36 @@ class TestGetTicket:
         assert ticket.assignee == "John Doe"
         assert len(ticket.comments) == 1
 
+    def test_get_ticket_html_description_string(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Server/DC HTML descriptions must not be dropped."""
+        html = '<p dir="ltr">Hello <b>world</b></p>'
+        payload = {
+            "key": "TEST-123",
+            "fields": {
+                "summary": "S",
+                "status": {"name": "Open"},
+                "priority": {"name": "Medium"},
+                "issuetype": {"name": "Task"},
+                "assignee": None,
+                "reporter": {"displayName": "R"},
+                "created": "2024-01-01T00:00:00.000+0000",
+                "updated": "2024-01-01T00:00:00.000+0000",
+                "description": html,
+                "comment": {"comments": []},
+            },
+        }
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout=json.dumps(payload),
+            stderr="",
+            exit_code=0,
+        )
+
+        ticket = get_ticket("TEST-123")
+
+        assert ticket.description == html
+
     def test_get_ticket_with_comments(
         self,
         mock_execute_jira_command: MagicMock,
@@ -587,6 +623,54 @@ class TestCreateTicket:
 
         assert result.success is True
         assert result.ticket_key == "TEST-456"
+
+
+    def test_create_ticket_with_epic(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout='{"key": "TEST-1", "self": "https://example.com"}',
+            stderr="",
+            exit_code=0,
+        )
+        result = create_ticket(
+            project="TEST",
+            issue_type="Story",
+            summary="Under epic",
+            epic="NAB-53",
+        )
+        assert result.success is True
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert "--parent" in call_args
+        assert "NAB-53" in call_args
+
+    def test_create_ticket_html_description_uses_rest(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """HTML descriptions are applied via REST after create."""
+        from unittest.mock import patch
+
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout='{"key": "TEST-789", "self": "https://example.com"}',
+            stderr="",
+            exit_code=0,
+        )
+        html = '<p dir="ltr">Body</p>'
+        with patch(
+            "src.tools.tool_utils._update_description_via_rest"
+        ) as mock_rest:
+            result = create_ticket(
+                project="TEST",
+                issue_type="Task",
+                summary="HTML",
+                description=html,
+            )
+
+        assert result.success is True
+        mock_rest.assert_called_once_with("TEST-789", html)
+        # Create must not pipe HTML through --template stdin.
+        call_kwargs = mock_execute_jira_command.call_args[1]
+        assert call_kwargs.get("stdin_input") is None
 
     def test_create_ticket_with_all_options(
         self, mock_execute_jira_command: MagicMock
@@ -699,7 +783,7 @@ class TestAddComment:
     def test_add_comment_success(
         self, mock_execute_jira_command: MagicMock
     ) -> None:
-        """Test adding comment successfully."""
+        """Test adding plain-text comment successfully via jira-cli."""
         mock_execute_jira_command.return_value = CommandResult(
             stdout="",
             stderr="",
@@ -711,9 +795,16 @@ class TestAddComment:
         assert result.success is True
         assert result.ticket_key == "TEST-123"
 
-        # Verify stdin_input was passed.
-        call_kwargs = mock_execute_jira_command.call_args[1]
-        assert call_kwargs["stdin_input"] == "This is a comment"
+        # Plain comments use positional body (no stdin).
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == [
+            "issue",
+            "comment",
+            "add",
+            "TEST-123",
+            "This is a comment",
+            "--no-input",
+        ]
 
     def test_add_comment_failure(
         self, mock_execute_jira_command: MagicMock
@@ -729,6 +820,22 @@ class TestAddComment:
             add_comment("TEST-123", "Comment")
 
         assert "Failed to add comment" in str(exc_info.value)
+
+    def test_add_comment_html_uses_rest(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """HTML comments should bypass jira-cli ToJiraMD via REST."""
+        from unittest.mock import patch
+
+        html = '<p dir="ltr"><b>Styled</b> comment</p>'
+        with patch(
+            "src.tools.tool_utils._add_comment_via_rest"
+        ) as mock_rest:
+            result = add_comment("TEST-123", html)
+
+        assert result.success is True
+        mock_rest.assert_called_once_with("TEST-123", html)
+        mock_execute_jira_command.assert_not_called()
 
 
 class TestAssignToMe:
@@ -780,6 +887,213 @@ class TestAssignToMe:
             assign_to_me("TEST-123")
 
         assert "Unable to determine current user" in str(exc_info.value)
+
+
+class TestDeleteTicket:
+    """Tests for delete_ticket function."""
+
+    def test_delete_ticket_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Test deleting a ticket successfully."""
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="",
+            stderr="",
+            exit_code=0,
+        )
+
+        result = delete_ticket("TEST-123")
+
+        assert result.success is True
+        assert result.ticket_key == "TEST-123"
+        assert result.cascade is False
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == ["issue", "delete", "TEST-123"]
+
+    def test_delete_ticket_cascade(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Test deleting a ticket with cascade."""
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="",
+            stderr="",
+            exit_code=0,
+        )
+
+        result = delete_ticket("TEST-123", cascade=True)
+
+        assert result.success is True
+        assert result.cascade is True
+        assert "subtasks" in result.message
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == ["issue", "delete", "TEST-123", "--cascade"]
+
+    def test_delete_ticket_failure(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Test delete failure raises ValueError."""
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="",
+            stderr="Permission denied",
+            exit_code=1,
+        )
+
+        with pytest.raises(ValueError) as exc_info:
+            delete_ticket("TEST-123")
+
+        assert "Failed to delete ticket" in str(exc_info.value)
+
+
+
+
+class TestAddToEpic:
+    """Tests for add_to_epic / remove_from_epic."""
+
+    def test_add_to_epic_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="", stderr="", exit_code=0
+        )
+        result = add_to_epic("NAB-53", ["NAB-54", "NAB-55"])
+        assert result.success is True
+        assert result.epic_key == "NAB-53"
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == ["epic", "add", "NAB-53", "NAB-54", "NAB-55"]
+
+    def test_remove_from_epic_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="", stderr="", exit_code=0
+        )
+        result = remove_from_epic(["NAB-54"])
+        assert result.success is True
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == ["epic", "remove", "NAB-54"]
+
+
+class TestLinkIssues:
+    """Tests for link_issues."""
+
+    def test_link_issues_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="", stderr="", exit_code=0
+        )
+        result = link_issues("NAB-60", "NAB-54", "Relates")
+        assert result.success is True
+        assert result.link_type == "Relates"
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == [
+            "issue",
+            "link",
+            "NAB-60",
+            "NAB-54",
+            "Relates",
+        ]
+
+
+class TestListTransitions:
+    """Tests for list_transitions."""
+
+    def test_list_transitions_success(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fake_rest(
+            method: str, path: str, payload: dict | None = None
+        ) -> dict:
+            assert method == "GET"
+            assert path.endswith("/transitions")
+            return {
+                "transitions": [
+                    {
+                        "id": "11",
+                        "name": "Selected for Development",
+                        "to": {"name": "Selected for Development"},
+                    },
+                    {
+                        "id": "21",
+                        "name": "Done",
+                        "to": {"name": "Done"},
+                    },
+                ]
+            }
+
+        monkeypatch.setattr(
+            "src.tools.tool_utils._jira_rest_json", fake_rest
+        )
+        result = list_transitions("NAB-53")
+        assert result.ticket_key == "NAB-53"
+        assert len(result.transitions) == 2
+        assert result.transitions[0].name == "Selected for Development"
+        assert result.transitions[1].to_status == "Done"
+
+
+class TestHealthCheck:
+    """Tests for health_check."""
+
+    def test_health_check_ok(
+        self, mock_execute_jira_command: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "src.tools.jira_executor.get_jira_cli_path",
+            lambda: "/snap/bin/jira-cli",
+        )
+        monkeypatch.setattr(
+            "src.tools.tool_utils._resolve_jira_server",
+            lambda: "http://jira.example",
+        )
+
+        def fake_exec(args: list[str]) -> CommandResult:
+            if args == ["version"]:
+                return CommandResult(
+                    stdout='(Version="v1.7.0", ...)',
+                    stderr="",
+                    exit_code=0,
+                )
+            if args == ["me"]:
+                return CommandResult(
+                    stdout="alice", stderr="", exit_code=0
+                )
+            return CommandResult(stdout="", stderr="unexpected", exit_code=1)
+
+        mock_execute_jira_command.side_effect = fake_exec
+        result = health_check()
+        assert result.ok is True
+        assert result.current_user == "alice"
+        assert not any("< 1.6.0" in w for w in result.warnings)
+
+    def test_health_check_old_cli(
+        self, mock_execute_jira_command: MagicMock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            "src.tools.jira_executor.get_jira_cli_path",
+            lambda: "/usr/bin/jira",
+        )
+        monkeypatch.setattr(
+            "src.tools.tool_utils._resolve_jira_server",
+            lambda: "http://jira.example",
+        )
+
+        def fake_exec(args: list[str]) -> CommandResult:
+            if args == ["version"]:
+                return CommandResult(
+                    stdout='(Version="v1.5.2", ...)',
+                    stderr="",
+                    exit_code=0,
+                )
+            if args == ["me"]:
+                return CommandResult(
+                    stdout="alice", stderr="", exit_code=0
+                )
+            return CommandResult(stdout="", stderr="unexpected", exit_code=1)
+
+        mock_execute_jira_command.side_effect = fake_exec
+        result = health_check()
+        assert result.ok is False
+        assert any("< 1.6.0" in w for w in result.warnings)
 
 
 class TestOpenTicketInBrowser:
@@ -1204,7 +1518,8 @@ class TestEditTicket:
 
         call_args = mock_execute_jira_command.call_args[0][0]
         assert "--label" in call_args
-        assert "+new-label" in call_args
+        assert "new-label" in call_args
+        assert "+new-label" not in call_args
 
     def test_edit_ticket_remove_labels(
         self, mock_execute_jira_command: MagicMock
