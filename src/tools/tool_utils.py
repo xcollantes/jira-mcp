@@ -14,15 +14,21 @@ from urllib.request import Request, urlopen
 
 from src.models.jira_actions import (
     AddCommentResult,
+    AddToEpicResult,
     AddToSprintResult,
     AssignToMeResult,
     CreateTicketResult,
     DeleteTicketResult,
     EditTicketResult,
+    HealthCheckResult,
+    LinkIssuesResult,
     ListSprintsResult,
+    ListTransitionsResult,
     MoveTicketResult,
+    RemoveFromEpicResult,
     RemoveFromSprintResult,
     Sprint,
+    TransitionInfo,
     UpdateDescriptionResult,
 )
 from src.models.jira_tickets import (
@@ -493,6 +499,7 @@ def create_ticket(
     assignee: str | None = None,
     labels: list[str] | None = None,
     components: list[str] | None = None,
+    epic: str | None = None,
 ) -> CreateTicketResult:
     """Create a new Jira ticket.
 
@@ -506,6 +513,8 @@ def create_ticket(
         assignee: Assignee username or email.
         labels: List of labels to add.
         components: List of components to add.
+        epic: Epic key to attach on create (jira-cli ``--parent`` / ``-P``).
+            Prefer this over ``edit_ticket(parent=…)`` for classic Epic Link.
 
     Returns:
         CreateTicketResult with success status and ticket info.
@@ -536,6 +545,10 @@ def create_ticket(
     if components:
         for component in components:
             args.extend(["--component", component])
+
+    if epic:
+        # jira-cli -P attaches the new issue to an epic on classic Server/DC.
+        args.extend(["--parent", epic])
 
     # HTML descriptions: create without body, then PUT via REST (avoids
     # markdown conversion and empty Server/DC descriptions).
@@ -754,6 +767,67 @@ def delete_ticket(
         ticket_key=ticket_key,
         cascade=cascade,
         message=f"Successfully deleted {ticket_key}{cascade_note}",
+    )
+
+
+def add_to_epic(epic_key: str, issue_keys: list[str]) -> AddToEpicResult:
+    """Add one or more issues to an epic (classic Epic Link).
+
+    On Jira Server/DC, Epic Link is not the issue ``parent`` field. Use this
+    (or ``create_ticket(..., epic=…)``) instead of ``edit_ticket(parent=…)``.
+
+    Args:
+        epic_key: Epic issue key (e.g., NAB-53).
+        issue_keys: Issue keys to assign to the epic (max 50).
+
+    Returns:
+        AddToEpicResult with success status.
+    """
+    if not issue_keys:
+        raise ValueError("issue_keys must not be empty")
+
+    args: list[str] = ["epic", "add", epic_key, *issue_keys]
+    result: CommandResult = execute_jira_command(args)
+
+    if result.exit_code != 0:
+        raise ValueError(
+            f"Failed to add issues to epic {epic_key}: {result.stderr}"
+        )
+
+    joined = ", ".join(issue_keys)
+    return AddToEpicResult(
+        success=True,
+        epic_key=epic_key,
+        issue_keys=issue_keys,
+        message=f"Successfully added {joined} to epic {epic_key}",
+    )
+
+
+def remove_from_epic(issue_keys: list[str]) -> RemoveFromEpicResult:
+    """Remove/unassign epic from one or more issues.
+
+    Args:
+        issue_keys: Issue keys to clear epic from (max 50).
+
+    Returns:
+        RemoveFromEpicResult with success status.
+    """
+    if not issue_keys:
+        raise ValueError("issue_keys must not be empty")
+
+    args: list[str] = ["epic", "remove", *issue_keys]
+    result: CommandResult = execute_jira_command(args)
+
+    if result.exit_code != 0:
+        raise ValueError(
+            f"Failed to remove epic from issues: {result.stderr}"
+        )
+
+    joined = ", ".join(issue_keys)
+    return RemoveFromEpicResult(
+        success=True,
+        issue_keys=issue_keys,
+        message=f"Successfully removed epic from {joined}",
     )
 
 

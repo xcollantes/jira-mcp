@@ -17,6 +17,7 @@ from src.__version__ import __version__
 from src.tools.tool_utils import (
     JiraTicket,
     add_comment,
+    add_to_epic,
     add_to_sprint,
     assign_to_me,
     create_ticket,
@@ -27,6 +28,7 @@ from src.tools.tool_utils import (
     list_tickets,
     move_ticket,
     open_ticket_in_browser,
+    remove_from_epic,
     remove_from_sprint,
     update_ticket_description,
 )
@@ -173,14 +175,15 @@ def get_ticket_tool(
 @mcp.tool(
     name="create_ticket",
     title="Create a new Jira ticket.",
-    description="Create a new Jira ticket with project, type, summary, and optional description, priority, assignee, labels, and components.",
+    description="Create a new Jira ticket with project, type, summary, and optional description, priority, assignee, labels, components, and epic (classic Epic Link via jira-cli -P).",
 )
 def create_ticket_tool(
     project: Annotated[str, "Jira project key (e.g., PROJ)."],
     issue_type: Annotated[str, "Issue type (e.g., Bug, Story, Task)."],
     summary: Annotated[str, "Issue summary/title."],
     description: Annotated[
-        str | None, "Issue description (markdown supported)."
+        str | None,
+        "Issue description (markdown or HTML). HTML/LTR is written via REST.",
     ] = None,
     priority: Annotated[
         str | None, "Priority level (e.g., High, Medium, Low)."
@@ -189,6 +192,10 @@ def create_ticket_tool(
     labels: Annotated[list[str] | None, "List of labels to add."] = None,
     components: Annotated[
         list[str] | None, "List of components to add."
+    ] = None,
+    epic: Annotated[
+        str | None,
+        "Epic key to attach on create (e.g., NAB-53). Use this for classic Epic Link; do not use edit_ticket parent.",
     ] = None,
 ) -> str:
     """Create a new Jira ticket."""
@@ -202,6 +209,7 @@ def create_ticket_tool(
             assignee=assignee,
             labels=labels,
             components=components,
+            epic=epic,
         )
 
         if not result.success:
@@ -293,6 +301,47 @@ def delete_ticket_tool(
     except Exception as e:
         logger.error("Error deleting ticket %s: %s", ticket_key, e)
         return f"Error deleting ticket {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="add_to_epic",
+    title="Add issues to an epic (classic Epic Link).",
+    description="Assign one or more issues to an epic using jira-cli `epic add`. On Jira Server/DC, use this instead of edit_ticket(parent=…) or customfield Epic Link edits.",
+)
+def add_to_epic_tool(
+    epic_key: Annotated[str, "Epic issue key (e.g., NAB-53)."],
+    issue_keys: Annotated[
+        list[str],
+        "Issue keys to add to the epic (e.g., ['NAB-54', 'NAB-55']). Max 50.",
+    ],
+) -> str:
+    """Add issues to an epic."""
+    try:
+        result = add_to_epic(epic_key, issue_keys)
+        return result.message
+    except Exception as e:
+        logger.error("Error adding issues to epic %s: %s", epic_key, e)
+        return f"Error adding issues to epic {epic_key}: {e}"
+
+
+@mcp.tool(
+    name="remove_from_epic",
+    title="Remove epic assignment from issues.",
+    description="Unassign epic from one or more issues using jira-cli `epic remove`.",
+)
+def remove_from_epic_tool(
+    issue_keys: Annotated[
+        list[str],
+        "Issue keys to clear epic from (e.g., ['NAB-54']). Max 50.",
+    ],
+) -> str:
+    """Remove epic from issues."""
+    try:
+        result = remove_from_epic(issue_keys)
+        return result.message
+    except Exception as e:
+        logger.error("Error removing epic from issues: %s", e)
+        return f"Error removing epic from issues: {e}"
 
 
 @mcp.tool(

@@ -97,3 +97,57 @@ class DeleteTicketResult(BaseModel):
     ticket_key: str
     message: str
     cascade: bool = False
+
+
+class AddToEpicResult(BaseModel):
+    """Result of adding issues to an epic."""
+
+    success: bool
+    epic_key: str
+    issue_keys: list[str]
+    message: str
+
+
+class RemoveFromEpicResult(BaseModel):
+    """Result of removing issues from their epic."""
+
+    success: bool
+    issue_keys: list[str]
+    message: str
+
+
+class LinkIssuesResult(BaseModel):
+    """Result of linking two issues."""
+
+    success: bool
+    inward_key: str
+    outward_key: str
+    link_type: str
+    message: str
+
+
+class TransitionInfo(BaseModel):
+    """A single available workflow transition."""
+
+    id: str
+    name: str
+    to_status: str | None = None
+
+
+class ListTransitionsResult(BaseModel):
+    """Result of listing transitions for a ticket."""
+
+    ticket_key: str
+    transitions: list[TransitionInfo]
+
+
+class HealthCheckResult(BaseModel):
+    """Result of jira-mcp / jira-cli health check."""
+
+    ok: bool
+    jira_cli_version: str | None = None
+    jira_cli_path: str | None = None
+    server: str | None = None
+    current_user: str | None = None
+    warnings: list[str] = []
+    message: str

@@ -14,7 +14,9 @@ from src.tools.tool_utils import (
     add_to_sprint,
     assign_to_me,
     create_ticket,
+    add_to_epic,
     delete_ticket,
+    remove_from_epic,
     edit_ticket,
     get_ticket,
     list_sprints,
@@ -619,6 +621,26 @@ class TestCreateTicket:
         assert result.success is True
         assert result.ticket_key == "TEST-456"
 
+
+    def test_create_ticket_with_epic(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout='{"key": "TEST-1", "self": "https://example.com"}',
+            stderr="",
+            exit_code=0,
+        )
+        result = create_ticket(
+            project="TEST",
+            issue_type="Story",
+            summary="Under epic",
+            epic="NAB-53",
+        )
+        assert result.success is True
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert "--parent" in call_args
+        assert "NAB-53" in call_args
+
     def test_create_ticket_html_description_uses_rest(
         self, mock_execute_jira_command: MagicMock
     ) -> None:
@@ -917,6 +939,35 @@ class TestDeleteTicket:
             delete_ticket("TEST-123")
 
         assert "Failed to delete ticket" in str(exc_info.value)
+
+
+
+
+class TestAddToEpic:
+    """Tests for add_to_epic / remove_from_epic."""
+
+    def test_add_to_epic_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="", stderr="", exit_code=0
+        )
+        result = add_to_epic("NAB-53", ["NAB-54", "NAB-55"])
+        assert result.success is True
+        assert result.epic_key == "NAB-53"
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == ["epic", "add", "NAB-53", "NAB-54", "NAB-55"]
+
+    def test_remove_from_epic_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="", stderr="", exit_code=0
+        )
+        result = remove_from_epic(["NAB-54"])
+        assert result.success is True
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args == ["epic", "remove", "NAB-54"]
 
 
 class TestOpenTicketInBrowser:
