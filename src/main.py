@@ -70,7 +70,7 @@ def setup_logging(debug: bool = False) -> None:
 def list_tickets_tool(
     jql: Annotated[
         str | None,
-        "Raw JQL query (advanced users only). Overrides other filters if provided.",
+        "Raw JQL query (advanced users only). Overrides other filters if provided. Do not put ORDER BY in JQL — use order_by/order_direction (ORDER BY in JQL is stripped automatically).",
     ] = None,
     limit: Annotated[
         int, "Maximum number of tickets to return (default 20)."

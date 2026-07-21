@@ -10,6 +10,7 @@ from src.tools.jira_executor import CommandResult
 from src.tools.tool_utils import (
     _build_jql_from_params,
     _convert_adf_to_text,
+    _split_jql_order_by,
     add_comment,
     add_to_sprint,
     assign_to_me,
@@ -29,6 +30,35 @@ from src.tools.tool_utils import (
     remove_from_sprint,
     update_ticket_description,
 )
+
+
+class TestSplitJqlOrderBy:
+    """Tests for _split_jql_order_by."""
+
+    def test_no_order_by(self) -> None:
+        jql, field, direction = _split_jql_order_by("project = NAB")
+        assert jql == "project = NAB"
+        assert field is None
+        assert direction is None
+
+    def test_order_by_desc(self) -> None:
+        jql, field, direction = _split_jql_order_by(
+            "project = NAB ORDER BY created DESC"
+        )
+        assert jql == "project = NAB"
+        assert field == "created"
+        assert direction == "desc"
+
+    def test_order_by_asc(self) -> None:
+        jql, field, direction = _split_jql_order_by(
+            "status = Open ORDER BY updated ASC"
+        )
+        assert jql == "status = Open"
+        assert field == "updated"
+        assert direction == "asc"
+
+    def test_none(self) -> None:
+        assert _split_jql_order_by(None) == (None, None, None)
 
 
 class TestBuildJqlFromParams:
@@ -482,6 +512,41 @@ class TestListTickets:
         call_args = mock_execute_jira_command.call_args[0][0]
         assert "--order-by" in call_args
         assert "created" in call_args
+        assert "--reverse" in call_args
+
+    def test_list_tickets_strips_order_by_from_jql(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """ORDER BY in JQL must become --order-by, not stay in --jql."""
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="TEST-1\tTest\tOpen\tHigh\tBug\t",
+            stderr="",
+            exit_code=0,
+        )
+
+        list_tickets(jql='project = NAB ORDER BY created DESC')
+
+        call_args = mock_execute_jira_command.call_args[0][0]
+        jql_idx = call_args.index("--jql")
+        assert "ORDER" not in call_args[jql_idx + 1].upper()
+        assert call_args[jql_idx + 1] == "project = NAB"
+        assert "--order-by" in call_args
+        assert "created" in call_args
+        assert "--reverse" not in call_args  # DESC is default
+
+    def test_list_tickets_jql_order_by_explicit_args_win(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        mock_execute_jira_command.return_value = CommandResult(
+            stdout="", stderr="", exit_code=0
+        )
+        list_tickets(
+            jql="project = NAB ORDER BY updated DESC",
+            order_by="priority",
+            order_direction="asc",
+        )
+        call_args = mock_execute_jira_command.call_args[0][0]
+        assert call_args[call_args.index("--order-by") + 1] == "priority"
         assert "--reverse" in call_args
 
     def test_list_tickets_error(

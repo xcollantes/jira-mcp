@@ -213,6 +213,41 @@ def _build_jql_from_params(
     return " AND ".join(conditions) if conditions else None
 
 
+_ORDER_BY_IN_JQL_RE = re.compile(
+    r"^(.*?)\s+ORDER\s+BY\s+(.+?)\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _split_jql_order_by(
+    jql: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    """Strip trailing ORDER BY from JQL for jira-cli --jql + --order-by.
+
+    jira-cli applies --order-by by appending ORDER BY to the query. If the
+    raw JQL already contains ORDER BY, the API returns 400
+    ("Expecting ',' but got 'ORDER'"). Move ordering to CLI flags instead.
+
+    Returns:
+        Tuple of (jql_without_order, order_field, direction) where direction
+        is 'asc', 'desc', or None.
+    """
+    if not jql:
+        return None, None, None
+    match = _ORDER_BY_IN_JQL_RE.match(jql.strip())
+    if not match:
+        return jql, None, None
+    base = match.group(1).strip()
+    order_expr = match.group(2).strip()
+    first = order_expr.split(",")[0].strip()
+    parts = first.split()
+    field = parts[0] if parts else None
+    direction: str | None = None
+    if len(parts) >= 2 and parts[1].lower() in ("asc", "desc"):
+        direction = parts[1].lower()
+    return (base or None), field, direction
+
+
 def list_tickets(
     jql: str | None = None,
     limit: int = 20,
@@ -228,7 +263,9 @@ def list_tickets(
     """List Jira tickets with optional filters.
 
     Args:
-        jql: Raw JQL query (advanced users only).
+        jql: Raw JQL query (advanced users only). Trailing ORDER BY is
+            stripped and mapped to --order-by (prefer order_by /
+            order_direction tool args).
         limit: Maximum number of tickets to return.
         assigned_to_me: Show only tickets assigned to me.
         unassigned: Show only unassigned tickets.
@@ -242,8 +279,16 @@ def list_tickets(
     Returns:
         List of JiraTicket objects.
     """
+    jql_for_build = jql
+    jql_order_field: str | None = None
+    jql_order_dir: str | None = None
+    if jql:
+        jql_for_build, jql_order_field, jql_order_dir = _split_jql_order_by(
+            jql
+        )
+
     built_jql = _build_jql_from_params(
-        jql=jql,
+        jql=jql_for_build,
         assigned_to_me=assigned_to_me,
         unassigned=unassigned,
         status=status,
@@ -264,10 +309,13 @@ def list_tickets(
     if built_jql:
         args.extend(["--jql", built_jql])
 
-    # Add ordering using jira-cli flags.
-    if order_by:
-        args.extend(["--order-by", order_by])
-        if order_direction == "asc":
+    # Prefer explicit tool args; otherwise use ORDER BY stripped from JQL.
+    effective_order_by = order_by or jql_order_field
+    effective_order_dir = order_direction or jql_order_dir
+
+    if effective_order_by:
+        args.extend(["--order-by", effective_order_by])
+        if effective_order_dir == "asc":
             args.append("--reverse")
 
     if limit > 0:
