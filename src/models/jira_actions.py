@@ -88,3 +88,12 @@ class EditTicketResult(BaseModel):
     ticket_key: str
     message: str
     updated_fields: list[str]
+
+
+class DeleteTicketResult(BaseModel):
+    """Result of deleting a ticket."""
+
+    success: bool
+    ticket_key: str
+    message: str
+    cascade: bool = False
