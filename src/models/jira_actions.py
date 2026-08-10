@@ -53,6 +53,24 @@ class AddCommentResult(BaseModel):
     message: str
 
 
+class UpdateCommentResult(BaseModel):
+    """Result of updating a comment."""
+
+    success: bool
+    ticket_key: str
+    comment_id: str
+    message: str
+
+
+class DeleteCommentResult(BaseModel):
+    """Result of deleting a comment."""
+
+    success: bool
+    ticket_key: str
+    comment_id: str
+    message: str
+
+
 class AssignToMeResult(BaseModel):
     """Result of assigning ticket to current user."""
 

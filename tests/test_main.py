@@ -13,12 +13,14 @@ with patch.dict(
         add_comment_tool,
         assign_to_me_tool,
         create_ticket_tool,
+        delete_comment_tool,
         delete_ticket_tool,
         get_ticket_tool,
         list_tickets_tool,
         move_ticket_tool,
         open_ticket_in_browser_tool,
         setup_logging,
+        update_comment_tool,
         update_ticket_description_tool,
     )
 
@@ -153,6 +155,7 @@ class TestGetTicketTool:
             description="Test description",
             comments=[
                 JiraComment(
+                    id="10001",
                     author="John Doe",
                     created="2024-01-15T10:30:00.000+0000",
                     body="Test comment",
@@ -168,6 +171,7 @@ class TestGetTicketTool:
         assert "John Doe" in result
         assert "Test description" in result
         assert "Test comment" in result
+        assert "id=10001" in result
 
     @patch("src.main.get_ticket")
     def test_get_ticket_no_description(
@@ -332,6 +336,76 @@ class TestAddCommentTool:
         result = add_comment_tool("TEST-123", "Comment")
 
         assert "Error adding comment" in result
+
+
+class TestUpdateCommentTool:
+    """Tests for update_comment_tool function."""
+
+    @patch("src.main.update_comment")
+    def test_update_comment_success(
+        self, mock_update_comment: MagicMock
+    ) -> None:
+        """Test update_comment_tool success."""
+        from src.models.jira_actions import UpdateCommentResult
+
+        mock_update_comment.return_value = UpdateCommentResult(
+            success=True,
+            ticket_key="TEST-123",
+            comment_id="10001",
+            message="Successfully updated comment 10001 on TEST-123 via REST",
+        )
+
+        result = update_comment_tool("TEST-123", "10001", "New body")
+
+        assert "Successfully updated" in result
+        mock_update_comment.assert_called_once_with(
+            "TEST-123", "10001", "New body"
+        )
+
+    @patch("src.main.update_comment")
+    def test_update_comment_error(
+        self, mock_update_comment: MagicMock
+    ) -> None:
+        """Test update_comment_tool with error."""
+        mock_update_comment.side_effect = ValueError("Not found")
+
+        result = update_comment_tool("TEST-123", "10001", "Body")
+
+        assert "Error updating comment" in result
+
+
+class TestDeleteCommentTool:
+    """Tests for delete_comment_tool function."""
+
+    @patch("src.main.delete_comment")
+    def test_delete_comment_success(
+        self, mock_delete_comment: MagicMock
+    ) -> None:
+        """Test delete_comment_tool success."""
+        from src.models.jira_actions import DeleteCommentResult
+
+        mock_delete_comment.return_value = DeleteCommentResult(
+            success=True,
+            ticket_key="TEST-123",
+            comment_id="10001",
+            message="Successfully deleted comment 10001 from TEST-123",
+        )
+
+        result = delete_comment_tool("TEST-123", "10001")
+
+        assert "Successfully deleted" in result
+        mock_delete_comment.assert_called_once_with("TEST-123", "10001")
+
+    @patch("src.main.delete_comment")
+    def test_delete_comment_error(
+        self, mock_delete_comment: MagicMock
+    ) -> None:
+        """Test delete_comment_tool with error."""
+        mock_delete_comment.side_effect = ValueError("Permission denied")
+
+        result = delete_comment_tool("TEST-123", "10001")
+
+        assert "Error deleting comment" in result
 
 
 class TestAssignToMeTool:

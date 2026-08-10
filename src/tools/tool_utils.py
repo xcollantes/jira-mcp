@@ -19,6 +19,7 @@ from src.models.jira_actions import (
     AssignToMeResult,
     CreateTicketResult,
     CreateTicketsResult,
+    DeleteCommentResult,
     DeleteTicketResult,
     EditTicketResult,
     HealthCheckResult,
@@ -31,6 +32,7 @@ from src.models.jira_actions import (
     Sprint,
     TicketCreateSpec,
     TransitionInfo,
+    UpdateCommentResult,
     UpdateDescriptionResult,
 )
 from src.models.jira_tickets import (
@@ -151,6 +153,32 @@ def _add_comment_via_rest(ticket_key: str, comment: str) -> None:
         "POST",
         f"/rest/api/2/issue/{ticket_key}/comment",
         {"body": comment},
+    )
+
+
+def _update_comment_via_rest(
+    ticket_key: str, comment_id: str, comment: str
+) -> None:
+    """PUT a comment body as-is via Jira REST API v2.
+
+    jira-cli has no comment update command; REST is required. Using REST also
+    preserves HTML (e.g. ``dir="ltr"``) that ToJiraMD would strip.
+    """
+    _jira_rest_json(
+        "PUT",
+        f"/rest/api/2/issue/{ticket_key}/comment/{comment_id}",
+        {"body": comment},
+    )
+
+
+def _delete_comment_via_rest(ticket_key: str, comment_id: str) -> None:
+    """DELETE a comment via Jira REST API v2.
+
+    jira-cli has no comment delete command; REST is required.
+    """
+    _jira_rest_json(
+        "DELETE",
+        f"/rest/api/2/issue/{ticket_key}/comment/{comment_id}",
     )
 
 
@@ -509,8 +537,10 @@ def get_ticket(ticket_key: str, comments: int = 5) -> JiraTicketDetail:
         elif not isinstance(comment_body, str):
             comment_body = str(comment_body)
 
+        raw_id = c.get("id")
         ticket_comments.append(
             JiraComment(
+                id=str(raw_id) if raw_id is not None else None,
                 author=c.get("author", {}).get("displayName", "Unknown"),
                 created=c.get("created", ""),
                 body=comment_body,
@@ -857,6 +887,66 @@ def add_comment(ticket_key: str, comment: str) -> AddCommentResult:
         success=True,
         ticket_key=ticket_key,
         message=f"Successfully added comment to {ticket_key}",
+    )
+
+
+def update_comment(
+    ticket_key: str, comment_id: str, comment: str
+) -> UpdateCommentResult:
+    """Update an existing comment on a Jira ticket.
+
+    Always uses Jira REST API v2 because jira-cli has no comment-edit command.
+    HTML bodies are preserved (same path as HTML ``add_comment``).
+
+    Args:
+        ticket_key: Jira ticket key (e.g., PROJ-123).
+        comment_id: Comment ID from ``get_ticket`` (e.g., ``10001``).
+        comment: New comment body (markdown or HTML).
+
+    Returns:
+        UpdateCommentResult with success status.
+    """
+    if not comment_id or not str(comment_id).strip():
+        raise ValueError("comment_id is required to update a comment")
+    if comment is None or not str(comment).strip():
+        raise ValueError("comment body must be non-empty")
+
+    cid = str(comment_id).strip()
+    _update_comment_via_rest(ticket_key, cid, comment)
+    preserved = " (preserved markup)" if _looks_like_html(comment) else ""
+    return UpdateCommentResult(
+        success=True,
+        ticket_key=ticket_key,
+        comment_id=cid,
+        message=(
+            f"Successfully updated comment {cid} on {ticket_key} via REST"
+            f"{preserved}"
+        ),
+    )
+
+
+def delete_comment(ticket_key: str, comment_id: str) -> DeleteCommentResult:
+    """Delete an existing comment from a Jira ticket.
+
+    Always uses Jira REST API v2 because jira-cli has no comment-delete command.
+
+    Args:
+        ticket_key: Jira ticket key (e.g., PROJ-123).
+        comment_id: Comment ID from ``get_ticket`` (e.g., ``10001``).
+
+    Returns:
+        DeleteCommentResult with success status.
+    """
+    if not comment_id or not str(comment_id).strip():
+        raise ValueError("comment_id is required to delete a comment")
+
+    cid = str(comment_id).strip()
+    _delete_comment_via_rest(ticket_key, cid)
+    return DeleteCommentResult(
+        success=True,
+        ticket_key=ticket_key,
+        comment_id=cid,
+        message=f"Successfully deleted comment {cid} from {ticket_key}",
     )
 
 

@@ -22,6 +22,7 @@ from src.tools.tool_utils import (
     assign_to_me,
     create_ticket,
     create_tickets,
+    delete_comment,
     delete_ticket,
     edit_ticket,
     get_ticket,
@@ -34,6 +35,7 @@ from src.tools.tool_utils import (
     open_ticket_in_browser,
     remove_from_epic,
     remove_from_sprint,
+    update_comment,
     update_ticket_description,
 )
 
@@ -148,7 +150,11 @@ def get_ticket_tool(
         comments_text = "No comments"
         if ticket.comments:
             comments_text = "\n\n".join(
-                f"- **{c.author}** ({c.created}):\n  {c.body}"
+                (
+                    f"- **{c.author}** ({c.created})"
+                    + (f" [id={c.id}]" if c.id else "")
+                    + f":\n  {c.body}"
+                )
                 for c in ticket.comments
             )
 
@@ -324,6 +330,63 @@ def add_comment_tool(
     except Exception as e:
         logger.error("Error adding comment to %s: %s", ticket_key, e)
         return f"Error adding comment to {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="update_comment",
+    title="Update an existing Jira comment.",
+    description=(
+        "Replace the body of an existing comment. Requires comment_id from "
+        "get_ticket. Uses Jira REST (jira-cli has no comment edit). HTML/LTR "
+        "markup is preserved."
+    ),
+)
+def update_comment_tool(
+    ticket_key: Annotated[str, "Jira ticket key (e.g., PROJ-123)."],
+    comment_id: Annotated[
+        str,
+        "Comment ID from get_ticket (shown as [id=...]).",
+    ],
+    comment: Annotated[str, "New comment body (markdown or HTML)."],
+) -> str:
+    """Update an existing comment on a Jira ticket."""
+    try:
+        result = update_comment(ticket_key, comment_id, comment)
+        return result.message
+
+    except Exception as e:
+        logger.error(
+            "Error updating comment %s on %s: %s", comment_id, ticket_key, e
+        )
+        return f"Error updating comment {comment_id} on {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="delete_comment",
+    title="Delete a Jira comment.",
+    description=(
+        "Permanently delete a comment from a ticket. Requires comment_id from "
+        "get_ticket. Uses Jira REST (jira-cli has no comment delete). Cannot "
+        "be undone."
+    ),
+)
+def delete_comment_tool(
+    ticket_key: Annotated[str, "Jira ticket key (e.g., PROJ-123)."],
+    comment_id: Annotated[
+        str,
+        "Comment ID from get_ticket (shown as [id=...]).",
+    ],
+) -> str:
+    """Delete a comment from a Jira ticket."""
+    try:
+        result = delete_comment(ticket_key, comment_id)
+        return result.message
+
+    except Exception as e:
+        logger.error(
+            "Error deleting comment %s from %s: %s", comment_id, ticket_key, e
+        )
+        return f"Error deleting comment {comment_id} from {ticket_key}: {e}"
 
 
 @mcp.tool(

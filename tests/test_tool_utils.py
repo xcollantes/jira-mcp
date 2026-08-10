@@ -17,6 +17,7 @@ from src.tools.tool_utils import (
     create_ticket,
     create_tickets,
     add_to_epic,
+    delete_comment,
     delete_ticket,
     remove_from_epic,
     edit_ticket,
@@ -29,6 +30,7 @@ from src.tools.tool_utils import (
     move_ticket,
     open_ticket_in_browser,
     remove_from_sprint,
+    update_comment,
     update_ticket_description,
 )
 
@@ -588,6 +590,7 @@ class TestGetTicket:
         assert ticket.status == "Open"
         assert ticket.assignee == "John Doe"
         assert len(ticket.comments) == 1
+        assert ticket.comments[0].id == "10001"
 
     def test_get_ticket_html_description_string(
         self, mock_execute_jira_command: MagicMock
@@ -1021,6 +1024,76 @@ class TestAddComment:
         assert result.success is True
         mock_rest.assert_called_once_with("TEST-123", html)
         mock_execute_jira_command.assert_not_called()
+
+
+class TestUpdateComment:
+    """Tests for update_comment function."""
+
+    def test_update_comment_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Test updating a comment via REST."""
+        from unittest.mock import patch
+
+        with patch(
+            "src.tools.tool_utils._update_comment_via_rest"
+        ) as mock_rest:
+            result = update_comment("TEST-123", "10001", "Updated body")
+
+        assert result.success is True
+        assert result.comment_id == "10001"
+        assert "updated comment 10001" in result.message.lower()
+        mock_rest.assert_called_once_with("TEST-123", "10001", "Updated body")
+        mock_execute_jira_command.assert_not_called()
+
+    def test_update_comment_html_preserves_markup(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """HTML updates should note preserved markup."""
+        from unittest.mock import patch
+
+        html = '<p dir="ltr">Updated</p>'
+        with patch("src.tools.tool_utils._update_comment_via_rest"):
+            result = update_comment("TEST-123", "10001", html)
+
+        assert "preserved markup" in result.message
+        mock_execute_jira_command.assert_not_called()
+
+    def test_update_comment_requires_id(self) -> None:
+        """Empty comment_id should raise."""
+        with pytest.raises(ValueError, match="comment_id is required"):
+            update_comment("TEST-123", "  ", "body")
+
+    def test_update_comment_requires_body(self) -> None:
+        """Empty body should raise."""
+        with pytest.raises(ValueError, match="non-empty"):
+            update_comment("TEST-123", "10001", "   ")
+
+
+class TestDeleteComment:
+    """Tests for delete_comment function."""
+
+    def test_delete_comment_success(
+        self, mock_execute_jira_command: MagicMock
+    ) -> None:
+        """Test deleting a comment via REST."""
+        from unittest.mock import patch
+
+        with patch(
+            "src.tools.tool_utils._delete_comment_via_rest"
+        ) as mock_rest:
+            result = delete_comment("TEST-123", "10001")
+
+        assert result.success is True
+        assert result.comment_id == "10001"
+        assert "deleted comment 10001" in result.message.lower()
+        mock_rest.assert_called_once_with("TEST-123", "10001")
+        mock_execute_jira_command.assert_not_called()
+
+    def test_delete_comment_requires_id(self) -> None:
+        """Empty comment_id should raise."""
+        with pytest.raises(ValueError, match="comment_id is required"):
+            delete_comment("TEST-123", "")
 
 
 class TestAssignToMe:

@@ -4,7 +4,9 @@ from src.models.jira_actions import (
     AddCommentResult,
     AssignToMeResult,
     CreateTicketResult,
+    DeleteCommentResult,
     MoveTicketResult,
+    UpdateCommentResult,
     UpdateDescriptionResult,
 )
 
@@ -100,6 +102,38 @@ class TestAddCommentResult:
             message="Added",
         )
         assert result1.ticket_key != result2.ticket_key
+
+
+class TestUpdateCommentResult:
+    """Tests for UpdateCommentResult model."""
+
+    def test_successful_update(self) -> None:
+        """Test successful comment update result."""
+        result = UpdateCommentResult(
+            success=True,
+            ticket_key="TEST-123",
+            comment_id="10001",
+            message="Successfully updated comment 10001 on TEST-123 via REST",
+        )
+        assert result.success is True
+        assert result.comment_id == "10001"
+        assert "updated comment" in result.message.lower()
+
+
+class TestDeleteCommentResult:
+    """Tests for DeleteCommentResult model."""
+
+    def test_successful_delete(self) -> None:
+        """Test successful comment delete result."""
+        result = DeleteCommentResult(
+            success=True,
+            ticket_key="TEST-123",
+            comment_id="10001",
+            message="Successfully deleted comment 10001 from TEST-123",
+        )
+        assert result.success is True
+        assert result.comment_id == "10001"
+        assert "deleted comment" in result.message.lower()
 
 
 class TestAssignToMeResult:

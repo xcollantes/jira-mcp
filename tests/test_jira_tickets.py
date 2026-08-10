@@ -69,13 +69,24 @@ class TestJiraComment:
     def test_comment_creation(self) -> None:
         """Test creating a JiraComment instance."""
         comment = JiraComment(
+            id="10001",
             author="John Doe",
             created="2024-01-15T10:30:00.000+0000",
             body="This is a test comment.",
         )
+        assert comment.id == "10001"
         assert comment.author == "John Doe"
         assert comment.created == "2024-01-15T10:30:00.000+0000"
         assert comment.body == "This is a test comment."
+
+    def test_comment_id_optional(self) -> None:
+        """Test comment id defaults to None for backwards compatibility."""
+        comment = JiraComment(
+            author="John Doe",
+            created="2024-01-15T10:30:00.000+0000",
+            body="No id",
+        )
+        assert comment.id is None
 
     def test_comment_with_multiline_body(self) -> None:
         """Test comment with multiline body."""

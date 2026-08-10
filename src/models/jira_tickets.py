@@ -50,6 +50,10 @@ def normalize_status(status: str) -> str:
 class JiraComment(BaseModel):
     """Jira comment."""
 
+    id: str | None = Field(
+        default=None,
+        description="Jira comment ID (needed for update/delete).",
+    )
     author: str = Field(description="Display name of the comment author.")
     created: str = Field(
         description="ISO timestamp when the comment was created."
