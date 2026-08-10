@@ -59,6 +59,7 @@ def sample_jira_ticket() -> JiraTicket:
 def sample_jira_comment() -> JiraComment:
     """Create a sample JiraComment for testing."""
     return JiraComment(
+        id="10001",
         author="John Doe",
         created="2024-01-15T10:30:00.000+0000",
         body="This is a test comment.",
@@ -115,6 +116,7 @@ def sample_raw_ticket_json() -> dict[str, Any]:
             "comment": {
                 "comments": [
                     {
+                        "id": "10001",
                         "author": {"displayName": "John Doe"},
                         "created": "2024-01-15T10:30:00.000+0000",
                         "body": {

@@ -17,16 +17,25 @@ from src.__version__ import __version__
 from src.tools.tool_utils import (
     JiraTicket,
     add_comment,
+    add_to_epic,
     add_to_sprint,
     assign_to_me,
     create_ticket,
+    create_tickets,
+    delete_comment,
+    delete_ticket,
     edit_ticket,
     get_ticket,
+    health_check,
+    link_issues,
     list_sprints,
     list_tickets,
+    list_transitions,
     move_ticket,
     open_ticket_in_browser,
+    remove_from_epic,
     remove_from_sprint,
+    update_comment,
     update_ticket_description,
 )
 
@@ -64,7 +73,7 @@ def setup_logging(debug: bool = False) -> None:
 def list_tickets_tool(
     jql: Annotated[
         str | None,
-        "Raw JQL query (advanced users only). Overrides other filters if provided.",
+        "Raw JQL query (advanced users only). Overrides other filters if provided. Do not put ORDER BY in JQL — use order_by/order_direction (ORDER BY in JQL is stripped automatically).",
     ] = None,
     limit: Annotated[
         int, "Maximum number of tickets to return (default 20)."
@@ -141,7 +150,11 @@ def get_ticket_tool(
         comments_text = "No comments"
         if ticket.comments:
             comments_text = "\n\n".join(
-                f"- **{c.author}** ({c.created}):\n  {c.body}"
+                (
+                    f"- **{c.author}** ({c.created})"
+                    + (f" [id={c.id}]" if c.id else "")
+                    + f":\n  {c.body}"
+                )
                 for c in ticket.comments
             )
 
@@ -172,14 +185,15 @@ def get_ticket_tool(
 @mcp.tool(
     name="create_ticket",
     title="Create a new Jira ticket.",
-    description="Create a new Jira ticket with project, type, summary, and optional description, priority, assignee, labels, and components.",
+    description="Create a new Jira ticket with project, type, summary, and optional description, priority, assignee, labels, components, and epic (classic Epic Link via jira-cli -P).",
 )
 def create_ticket_tool(
     project: Annotated[str, "Jira project key (e.g., PROJ)."],
     issue_type: Annotated[str, "Issue type (e.g., Bug, Story, Task)."],
     summary: Annotated[str, "Issue summary/title."],
     description: Annotated[
-        str | None, "Issue description (markdown supported)."
+        str | None,
+        "Issue description (markdown or HTML). HTML/LTR is written via REST.",
     ] = None,
     priority: Annotated[
         str | None, "Priority level (e.g., High, Medium, Low)."
@@ -188,6 +202,10 @@ def create_ticket_tool(
     labels: Annotated[list[str] | None, "List of labels to add."] = None,
     components: Annotated[
         list[str] | None, "List of components to add."
+    ] = None,
+    epic: Annotated[
+        str | None,
+        "Epic key to attach on create (e.g., NAB-53). Use this for classic Epic Link; do not use edit_ticket parent.",
     ] = None,
 ) -> str:
     """Create a new Jira ticket."""
@@ -201,6 +219,7 @@ def create_ticket_tool(
             assignee=assignee,
             labels=labels,
             components=components,
+            epic=epic,
         )
 
         if not result.success:
@@ -211,6 +230,65 @@ def create_ticket_tool(
     except Exception as e:
         logger.error("Error creating ticket: %s", e)
         return f"Error creating ticket: {e}"
+
+
+@mcp.tool(
+    name="create_tickets",
+    title="Create multiple Jira tickets in one call.",
+    description=(
+        "Batch-create tickets (max 50). Each item needs issue_type and summary; "
+        "optional description, priority, assignee, labels, components, epic. "
+        "Shared epic/priority/labels apply when an item omits them. Replaces "
+        "many create_ticket round-trips (e.g. epic children)."
+    ),
+)
+def create_tickets_tool(
+    project: Annotated[str, "Jira project key (e.g., PROJ)."],
+    tickets: Annotated[
+        list[dict],
+        (
+            "List of ticket objects. Required keys: issue_type, summary. "
+            "Optional: description, priority, assignee, labels, components, epic."
+        ),
+    ],
+    epic: Annotated[
+        str | None,
+        "Default epic key for all tickets missing their own epic (e.g., NAB-53).",
+    ] = None,
+    priority: Annotated[
+        str | None,
+        "Default priority when a ticket omits priority.",
+    ] = None,
+    labels: Annotated[
+        list[str] | None,
+        "Default labels when a ticket omits labels.",
+    ] = None,
+    stop_on_error: Annotated[
+        bool,
+        "If true, stop after the first failure (default false; continue and report).",
+    ] = False,
+) -> str:
+    """Create multiple Jira tickets."""
+    try:
+        result = create_tickets(
+            project=project,
+            tickets=tickets,
+            epic=epic,
+            priority=priority,
+            labels=labels,
+            stop_on_error=stop_on_error,
+        )
+        lines = [result.message]
+        for i, item in enumerate(result.results):
+            if item.success:
+                lines.append(f"  [{i}] OK {item.ticket_key}")
+            else:
+                lines.append(f"  [{i}] FAIL {item.error}")
+        return "\n".join(lines)
+
+    except Exception as e:
+        logger.error("Error creating tickets: %s", e)
+        return f"Error creating tickets: {e}"
 
 
 @mcp.tool(
@@ -255,6 +333,63 @@ def add_comment_tool(
 
 
 @mcp.tool(
+    name="update_comment",
+    title="Update an existing Jira comment.",
+    description=(
+        "Replace the body of an existing comment. Requires comment_id from "
+        "get_ticket. Uses Jira REST (jira-cli has no comment edit). HTML/LTR "
+        "markup is preserved."
+    ),
+)
+def update_comment_tool(
+    ticket_key: Annotated[str, "Jira ticket key (e.g., PROJ-123)."],
+    comment_id: Annotated[
+        str,
+        "Comment ID from get_ticket (shown as [id=...]).",
+    ],
+    comment: Annotated[str, "New comment body (markdown or HTML)."],
+) -> str:
+    """Update an existing comment on a Jira ticket."""
+    try:
+        result = update_comment(ticket_key, comment_id, comment)
+        return result.message
+
+    except Exception as e:
+        logger.error(
+            "Error updating comment %s on %s: %s", comment_id, ticket_key, e
+        )
+        return f"Error updating comment {comment_id} on {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="delete_comment",
+    title="Delete a Jira comment.",
+    description=(
+        "Permanently delete a comment from a ticket. Requires comment_id from "
+        "get_ticket. Uses Jira REST (jira-cli has no comment delete). Cannot "
+        "be undone."
+    ),
+)
+def delete_comment_tool(
+    ticket_key: Annotated[str, "Jira ticket key (e.g., PROJ-123)."],
+    comment_id: Annotated[
+        str,
+        "Comment ID from get_ticket (shown as [id=...]).",
+    ],
+) -> str:
+    """Delete a comment from a Jira ticket."""
+    try:
+        result = delete_comment(ticket_key, comment_id)
+        return result.message
+
+    except Exception as e:
+        logger.error(
+            "Error deleting comment %s from %s: %s", comment_id, ticket_key, e
+        )
+        return f"Error deleting comment {comment_id} from {ticket_key}: {e}"
+
+
+@mcp.tool(
     name="assign_to_me",
     title="Assign a Jira ticket to the current user.",
     description="Assign a Jira ticket to yourself (the currently authenticated user).",
@@ -270,6 +405,152 @@ def assign_to_me_tool(
     except Exception as e:
         logger.error("Error assigning ticket %s: %s", ticket_key, e)
         return f"Error assigning ticket {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="delete_ticket",
+    title="Delete a Jira ticket.",
+    description="Permanently delete a Jira ticket. Optionally cascade-delete subtasks. This cannot be undone.",
+)
+def delete_ticket_tool(
+    ticket_key: Annotated[str, "Jira ticket key (e.g., PROJ-123)."],
+    cascade: Annotated[
+        bool,
+        "If true, also delete subtasks (jira-cli --cascade). Default false.",
+    ] = False,
+) -> str:
+    """Delete a Jira ticket."""
+    try:
+        result = delete_ticket(ticket_key, cascade=cascade)
+        return result.message
+
+    except Exception as e:
+        logger.error("Error deleting ticket %s: %s", ticket_key, e)
+        return f"Error deleting ticket {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="add_to_epic",
+    title="Add issues to an epic (classic Epic Link).",
+    description="Assign one or more issues to an epic using jira-cli `epic add`. On Jira Server/DC, use this instead of edit_ticket(parent=…) or customfield Epic Link edits.",
+)
+def add_to_epic_tool(
+    epic_key: Annotated[str, "Epic issue key (e.g., NAB-53)."],
+    issue_keys: Annotated[
+        list[str],
+        "Issue keys to add to the epic (e.g., ['NAB-54', 'NAB-55']). Max 50.",
+    ],
+) -> str:
+    """Add issues to an epic."""
+    try:
+        result = add_to_epic(epic_key, issue_keys)
+        return result.message
+    except Exception as e:
+        logger.error("Error adding issues to epic %s: %s", epic_key, e)
+        return f"Error adding issues to epic {epic_key}: {e}"
+
+
+@mcp.tool(
+    name="remove_from_epic",
+    title="Remove epic assignment from issues.",
+    description="Unassign epic from one or more issues using jira-cli `epic remove`.",
+)
+def remove_from_epic_tool(
+    issue_keys: Annotated[
+        list[str],
+        "Issue keys to clear epic from (e.g., ['NAB-54']). Max 50.",
+    ],
+) -> str:
+    """Remove epic from issues."""
+    try:
+        result = remove_from_epic(issue_keys)
+        return result.message
+    except Exception as e:
+        logger.error("Error removing epic from issues: %s", e)
+        return f"Error removing epic from issues: {e}"
+
+
+@mcp.tool(
+    name="link_issues",
+    title="Link two Jira issues.",
+    description="Create an issue link (e.g. Relates, Blocks, Duplicate) via jira-cli `issue link`. Use for Task↔Story relationships when board requires links.",
+)
+def link_issues_tool(
+    inward_key: Annotated[
+        str, "Source issue key (e.g., Task NAB-60)."
+    ],
+    outward_key: Annotated[
+        str, "Target issue key (e.g., Story NAB-54)."
+    ],
+    link_type: Annotated[
+        str,
+        "Link type name as configured in Jira (e.g., Relates, Blocks, Duplicate).",
+    ] = "Relates",
+) -> str:
+    """Link two issues."""
+    try:
+        result = link_issues(inward_key, outward_key, link_type)
+        return result.message
+    except Exception as e:
+        logger.error(
+            "Error linking %s -> %s (%s): %s",
+            inward_key,
+            outward_key,
+            link_type,
+            e,
+        )
+        return f"Error linking issues: {e}"
+
+
+@mcp.tool(
+    name="list_transitions",
+    title="List available workflow transitions for a ticket.",
+    description="List valid transitions (id, name, destination status) before calling move_ticket. Transition name may differ from status name.",
+)
+def list_transitions_tool(
+    ticket_key: Annotated[str, "Jira ticket key (e.g., PROJ-123)."],
+) -> str:
+    """List transitions for a ticket."""
+    try:
+        result = list_transitions(ticket_key)
+        if not result.transitions:
+            return f"No transitions available for {ticket_key}."
+        lines = [
+            f"- {t.name} (id={t.id}"
+            + (f", to={t.to_status}" if t.to_status else "")
+            + ")"
+            for t in result.transitions
+        ]
+        return f"Transitions for {ticket_key}:\n" + "\n".join(lines)
+    except Exception as e:
+        logger.error("Error listing transitions for %s: %s", ticket_key, e)
+        return f"Error listing transitions for {ticket_key}: {e}"
+
+
+@mcp.tool(
+    name="health_check",
+    title="Check jira-mcp / jira-cli health.",
+    description="Report jira-cli version/path, server URL, current user, and warn if jira-cli < 1.6.0 (required for create_ticket --raw).",
+)
+def health_check_tool() -> str:
+    """Run Jira MCP health check."""
+    try:
+        result = health_check()
+        lines = [
+            result.message,
+            f"ok: {result.ok}",
+            f"jira-cli: {result.jira_cli_version or 'unknown'}",
+            f"path: {result.jira_cli_path or 'unknown'}",
+            f"server: {result.server or 'unknown'}",
+            f"user: {result.current_user or 'unknown'}",
+        ]
+        if result.warnings:
+            lines.append("warnings:")
+            lines.extend(f"- {w}" for w in result.warnings)
+        return "\n".join(lines)
+    except Exception as e:
+        logger.error("Error running health check: %s", e)
+        return f"Error running health check: {e}"
 
 
 @mcp.tool(
@@ -419,7 +700,8 @@ def edit_ticket_tool(
         list[str] | None, "Fix versions to set on the ticket."
     ] = None,
     parent: Annotated[
-        str | None, "Parent issue key (for subtasks/child issues)."
+        str | None,
+        "Parent issue key for subtasks only. On classic Server/DC this does NOT set Epic Link — use add_to_epic or create_ticket(epic=) instead.",
     ] = None,
     custom_fields: Annotated[
         dict[str, str] | None, "Custom fields to set (key-value pairs)."

@@ -12,6 +12,29 @@ class CreateTicketResult(BaseModel):
     error: str | None = None
 
 
+class TicketCreateSpec(BaseModel):
+    """One ticket to create in a batch."""
+
+    issue_type: str
+    summary: str
+    description: str | None = None
+    priority: str | None = None
+    assignee: str | None = None
+    labels: list[str] | None = None
+    components: list[str] | None = None
+    epic: str | None = None
+
+
+class CreateTicketsResult(BaseModel):
+    """Result of creating multiple tickets."""
+
+    success: bool
+    results: list[CreateTicketResult]
+    created_keys: list[str]
+    failed_count: int
+    message: str
+
+
 class MoveTicketResult(BaseModel):
     """Result of moving a ticket."""
 
@@ -27,6 +50,24 @@ class AddCommentResult(BaseModel):
 
     success: bool
     ticket_key: str
+    message: str
+
+
+class UpdateCommentResult(BaseModel):
+    """Result of updating a comment."""
+
+    success: bool
+    ticket_key: str
+    comment_id: str
+    message: str
+
+
+class DeleteCommentResult(BaseModel):
+    """Result of deleting a comment."""
+
+    success: bool
+    ticket_key: str
+    comment_id: str
     message: str
 
 
@@ -88,3 +129,66 @@ class EditTicketResult(BaseModel):
     ticket_key: str
     message: str
     updated_fields: list[str]
+
+
+class DeleteTicketResult(BaseModel):
+    """Result of deleting a ticket."""
+
+    success: bool
+    ticket_key: str
+    message: str
+    cascade: bool = False
+
+
+class AddToEpicResult(BaseModel):
+    """Result of adding issues to an epic."""
+
+    success: bool
+    epic_key: str
+    issue_keys: list[str]
+    message: str
+
+
+class RemoveFromEpicResult(BaseModel):
+    """Result of removing issues from their epic."""
+
+    success: bool
+    issue_keys: list[str]
+    message: str
+
+
+class LinkIssuesResult(BaseModel):
+    """Result of linking two issues."""
+
+    success: bool
+    inward_key: str
+    outward_key: str
+    link_type: str
+    message: str
+
+
+class TransitionInfo(BaseModel):
+    """A single available workflow transition."""
+
+    id: str
+    name: str
+    to_status: str | None = None
+
+
+class ListTransitionsResult(BaseModel):
+    """Result of listing transitions for a ticket."""
+
+    ticket_key: str
+    transitions: list[TransitionInfo]
+
+
+class HealthCheckResult(BaseModel):
+    """Result of jira-mcp / jira-cli health check."""
+
+    ok: bool
+    jira_cli_version: str | None = None
+    jira_cli_path: str | None = None
+    server: str | None = None
+    current_user: str | None = None
+    warnings: list[str] = []
+    message: str

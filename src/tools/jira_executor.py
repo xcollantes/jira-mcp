@@ -40,19 +40,28 @@ def execute_jira_command(
         JiraCliError: If jira-cli is not found.
     """
     jira_path: str = get_jira_cli_path()
-    command: str = [jira_path] + args
+    command: list[str] = [jira_path] + args
 
     logger.debug("Running jira command: %s", " ".join(command))
 
     try:
-        process: subprocess.CompletedProcess[str] = subprocess.run(
-            command,
-            capture_output=True,
-            text=True,
-            input=stdin_input,
-            timeout=20,  # In seconds.
-            env=os.environ,  # Needed for the JIRA_API_TOKEN environment variable to be set.
-        )
+        # When no stdin payload is provided, close stdin (DEVNULL).
+        # Otherwise jira-cli's StdinHasData() treats MCP's non-TTY stdin as
+        # "has data" and blocks forever reading it (edit --label hangs).
+        # See: ankitpokhrel/jira-cli#727, #948, #984
+        run_kwargs: dict[str, Any] = {
+            "args": command,
+            "capture_output": True,
+            "text": True,
+            "timeout": 60,
+            "env": os.environ,
+        }
+        if stdin_input is None:
+            run_kwargs["stdin"] = subprocess.DEVNULL
+        else:
+            run_kwargs["input"] = stdin_input
+
+        process: subprocess.CompletedProcess[str] = subprocess.run(**run_kwargs)
 
         result: CommandResult = CommandResult(
             stdout=process.stdout,
@@ -69,6 +78,10 @@ def execute_jira_command(
             f"jira-cli not found at path: {jira_path}. "
             "Please install jira-cli or set JIRA_CLI_PATH environment variable.",
         )
+    except subprocess.TimeoutExpired as exc:
+        raise TimeoutError(
+            f"jira-cli timed out after 60s: {' '.join(command)}"
+        ) from exc
 
 
 def execute_jira_command_json(args: list[str]) -> Any:
